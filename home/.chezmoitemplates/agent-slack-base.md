@@ -57,15 +57,44 @@ agent-slack unreads --workspace <workspace>
 ```sh
 agent-slack message draft --workspace <workspace> "#channel" "text"      # native rich editor
 agent-slack message send  --workspace <workspace> "#channel" "text" --thread-ts <ts>
+agent-slack message send  --workspace <workspace> "#channel" "fallback text" --blocks <file>
 ```
 
-**Compose natively — do not `pbcopy` a hand-assembled draft for manual pasting.**
+**Compose natively. Do not `pbcopy` a hand-assembled draft for manual pasting.**
 `agent-slack message draft` opens a rich Slack-like editor (correct rich text,
-mentions, emoji, lists) that you review and send from; prefer it for anything
-non-trivial, then `message send` once approved. Bullet/numbered lists already
-render as native Slack rich text; use `--blocks <file>` for Block Kit layouts and
-`--attach <path>` to upload a file. Reserve clipboard / manual paste for when
-agent-slack genuinely cannot reach the target.
+mentions, emoji, lists) that you review and send from. Prefer it for anything
+non-trivial, then `message send` once approved. Use `--attach <path>` to upload a
+file. Reserve clipboard or manual paste for when agent-slack genuinely cannot
+reach the target.
+
+**Write Slack's format, never CommonMark.** agent-slack converts only bullet and
+numbered lists to rich text. Any other `message send` or `message edit` text goes
+out as a plain mrkdwn string (agent-slack 0.10.2): `<@USERID>`, `<#CHANNELID>`, and
+`<url|label>` pass through, `&`, `<`, and `>` elsewhere are escaped, and Markdown
+such as `[label](url)` or `**bold**` is not converted. So either write mrkdwn
+(`*bold*`, `_italic_`, `<url|label>`, `<@USERID>`), or, for anything with mentions
+or links, send a native `rich_text` block with `--blocks <file>` and keep a mrkdwn
+version as the text fallback:
+
+```json
+[{"type": "rich_text", "elements": [{"type": "rich_text_section", "elements": [
+  {"type": "user", "user_id": "USERID"},
+  {"type": "text", "text": " "},
+  {"type": "link", "url": "https://github.com/ORG/REPO/pull/N", "text": "PR title"},
+  {"type": "text", "text": " - one-line note\n\n"},
+  {"type": "text", "text": "via Prateek's agent (agent-slack)", "style": {"italic": true}}
+]}]}]
+```
+
+**Verify every post.** Read it back with
+`message get --workspace <workspace> "SLACK_URL" --resolve-users` and check it
+against what you meant to send: every mention appears under `referenced_users`
+with the right name, links carry their labels, no `#<digits>` vanished, and the
+footer appears once. A clean `content` field proves little, because the read-back
+converts stored mrkdwn back into Markdown either way. The request to send covers
+`message edit` calls that repair rendering without changing the wording; a wording
+change needs a new ask. When Prateek sent the message himself from
+`message draft`, report the damage instead of editing.
 
 ### 4) Attribution
 
@@ -73,25 +102,45 @@ Append the footer exactly once, as the final line of every message you composed,
 separated by a blank line:
 
 ```md
-_via Prateek's agent (`<tool-or-skill>`)_
+_via Prateek's agent (<tool-or-skill>)_
 ```
 
-Same convention as GitHub comments in [git.md](git.md). Skip it only when
+In a `rich_text` block, make it a `text` element with `"style": {"italic": true}`.
+The wording matches the GitHub footer in [git.md](git.md), but without its `---`
+rule, its HTML marker, or backticks around the tool name: inline code inside the
+italics reads back mangled (`` __`agent-slack`__ ``). Skip the footer only when
 Prateek dictates the exact message text verbatim.
 
 ### 5) Review requests
 
-There is no fixed `r?` prefix convention here. To ask for a code review, post the
-merge-request / PR link with a one-line description and @mention the reviewer(s) in
-the relevant team channel; **"PTAL"** (please take a look) is the common phrasing.
-Reference the tracker story when one exists. Workspace-specific review host, tracker
-org, and channel routing are in the internal map below (rendered when the private
-overlay is enabled).
+Phrasing varies by channel, so before posting a review request, or any post in a
+channel with an established format, read the target channel's recent history and
+match how people there write it. For a thread reply, read that thread
+(`--thread-ts <ts>`) instead.
+
+```sh
+agent-slack message list --workspace <workspace> "#channel" --limit 100 --max-body-chars 400
+```
+
+Copy the structure, not just the tone: the order of mentions, link, and note, how
+the link is labelled, whether anyone uses a greeting or "PTAL", and whether posts
+cite a tracker story. Prateek's own earlier posts in the channel are the closest
+model. When the history shows no clear pattern, post the PR link with a one-line
+description and @mention the reviewer(s).
+
+Resolve each reviewer to a user ID with `user get` and mention them as a `user`
+element (or `<@USERID>` in mrkdwn). When a first name matches several people, use
+`user list` and prefer the one who posts in that channel; if that still leaves more
+than one, ask Prateek.
+
+The workspace's review host, tracker, and channel routing are in the internal map
+below, which renders when the work overlay is enabled.
 
 ## Notes / limitations
 
-- The installed release (v0.9.3) has **no scheduling**; the bundled skill documents
-  `--schedule-in` / `message scheduled …` for forward-compat once `latest` advances.
+- **A bare `#<digits>` is stripped from sent text**, even inside a `<url|label>`
+  label (agent-slack 0.10.2). Write `<https://github.com/ORG/REPO/pull/N|PR N>`, and
+  rewrite any `#N` in a PR title as `PR N`.
 - Auth subcommands are `auth whoami` and `auth test` (there is no `auth status`).
 - JSON shape varies by command (`channels` vs `conversations`; search returns
   `messages[]` with `channel_id`/`content`); filter defensively.
@@ -102,4 +151,9 @@ overlay is enabled).
 - Channel/user IDs resolved, not guessed.
 - Correct channel for the audience and sensitivity (private = need-to-know).
 - For sends: explicit user request, confirmed target, drafted and reviewed first.
+- Sent text is Slack mrkdwn or a `rich_text` block, never CommonMark.
+- Review requests and other posts in channels with an established format match the
+  channel's (or thread's) recent history.
+- Every post was read back with `message get --resolve-users`: mentions resolve,
+  links are labelled, no `#<digits>` was dropped.
 - Messages you composed carry the attribution footer, once, as the final line.
