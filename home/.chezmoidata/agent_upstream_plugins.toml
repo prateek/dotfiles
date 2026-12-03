@@ -64,6 +64,13 @@ repository = "nextlevelbuilder/ui-ux-pro-max-skill"
 ref = "main"
 default_loaded = false
 
+[[agent_upstream_plugins]]
+marketplace = "i-have-adhd"
+plugin = "i-have-adhd"
+repository = "ayghri/i-have-adhd"
+ref = "main"
+default_loaded = true
+
 # Official installs a local adapter replaced. The reconciler uninstalls them and
 # the client configs pin them disabled, because settings merges keep stale keys.
 
