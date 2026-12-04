@@ -239,6 +239,14 @@ apt_get() {
     apt-get -o DPkg::Lock::Timeout=900 "$@"
 }
 
+# A dpkg run cut off mid-install, by a box stop or the apt timeout, leaves a
+# journal, and apt refuses every install until dpkg replays it. Replaying also
+# finishes a package left unpacked or half-configured.
+finish_dpkg() {
+  timeout 1800 sudo -n env DEBIAN_FRONTEND=noninteractive dpkg --configure -a ||
+    log_info "dpkg --configure -a failed; installing anyway"
+}
+
 # Installs $deb, a package that passed its checksum before it was cached, as
 # Orca $orca_version over the version in $1, if any.
 install_deb() {
@@ -247,6 +255,7 @@ install_deb() {
   log_info "installing Orca $orca_version${1:+ over $1}"
   if [[ -n "$1" ]]; then
     apt_args+=(--reinstall)
+    [[ "$(installed_package)" == "installed "* ]] || finish_dpkg
   fi
   # The .deb pulls dependencies, and the image's package lists can be stale.
   # Stale lists fail only a new dependency, and another apt holding the
@@ -272,17 +281,24 @@ install_orca() {
   read -r installed_state installed_version <<<"$(installed_package)"
   # Never downgrade unattended: an older build would start on state the newer
   # one wrote. When upstream withdraws a release, keep serving the installed
-  # one until a newer release appears, finishing an install of it that failed
-  # partway from its cached package.
+  # one until a newer release appears. An install of it that failed partway is
+  # finished from its cached package, or else by dpkg alone.
   if [[ -n "$installed_version" ]] &&
     dpkg --compare-versions "$orca_version" lt "$installed_version"; then
     log_info "latest release $orca_version is older than installed $installed_version; keeping it"
     rm -f "$fetched_manifest"
     orca_version="$installed_version"
     deb="$cache_root/$orca_version/orca-ide_${orca_version}_amd64.deb"
-    if [[ "$installed_state" != installed || ! -x "$orca_ide" ]] && [[ -f "$deb" ]]; then
-      install_deb "$installed_version"
+    if [[ "$installed_state" == installed && -x "$orca_ide" ]]; then
+      return
     fi
+    if [[ -f "$deb" ]]; then
+      install_deb "$installed_version"
+      return
+    fi
+    finish_dpkg
+    [[ "$(installed_package)" == "installed $orca_version" && -x "$orca_ide" ]] ||
+      die "Orca $orca_version is only partly installed, and its package is no longer cached"
     return
   fi
 
@@ -507,10 +523,14 @@ require_command python3
 require_command pgrep
 require_command tmux
 
-exec 9>"$state_dir/reconcile.lock"
-flock -w 10 9 || die "another reconcile is still running"
-
 action="${1:-}"
+holder="$state_dir/reconcile.holder"
+exec 9>"$state_dir/reconcile.lock"
+if ! flock -w 10 9; then
+  die "another reconcile ($(cat "$holder" 2>/dev/null || echo unknown)) is still running; a start can wait up to 15 minutes for another apt run"
+fi
+printf '%s since %s\n' "${action:-?}" "$(date -u +%FT%TZ)" >"$holder"
+
 case "$action" in
   start|pair)
     for command in curl apt-get dpkg dpkg-query sudo timeout getent pkill realpath; do
