@@ -13,11 +13,14 @@ set -euo pipefail
 # fleet-wide every week or so, and nothing else brings them back. To keep a
 # box stopped on purpose, boot this job out first.
 #
-# The forward rides the ssh Host entry that `droidcli devpod ssh-config`
-# writes, whose droidcli ProxyCommand refreshes its IAP token headlessly for
-# about 28 days and never starts a stopped box. ControlMaster is off so the
-# ssh process is the connection: while launchd reports the job running, the
-# tunnel is up, and ServerAlive ends it within 90s of the box going away.
+# The forward rides the ssh Host entry that `droidcli devbox ssh-config`
+# writes. Its droidcli ProxyCommand tunnels through `gcloud workstations
+# start-tcp-tunnel`, so every connect needs gcloud's own login as well as the
+# Application Default Credentials droidcli uses, and it never starts a stopped
+# box. A forward already up survives an expired login; a reconnect does not.
+# ControlMaster is off so the ssh process is the connection: while
+# launchd reports the job running, the tunnel is up, and ServerAlive ends it
+# within 90s of the box going away.
 # No ExitOnForwardFailure: the Host entry carries its own LocalForward, which
 # fails while an interactive ssh session holds that port, and that must not
 # take this forward down. The port check covers this forward's own port.
@@ -82,7 +85,8 @@ check_box() {
 }
 
 # launchd's PATH does not reach droidcli, so take its path from the ProxyCommand
-# that ssh-config wrote.
+# that ssh-config wrote. Both `droidcli devbox ssh-config` and the older
+# `droidcli devpod ssh-config` put the droidcli path first.
 check_ssh_entry() {
   local proxy
   proxy="$(ssh -G "$box" 2>/dev/null | sed -n 's/^proxycommand //p')"
@@ -92,54 +96,62 @@ check_ssh_entry() {
     droidcli="$(printf '%s\n' "$proxy" | grep -oE "[^ '\"]*/droidcli" | head -n 1 || true)"
   if [[ -z "$droidcli" ]]; then
     fail ssh "no droidcli ProxyCommand in the ssh entry for $box" \
-      "droidcli devpod ssh-config && ${0##*/} restart"
+      "droidcli devbox ssh-config && ${0##*/} restart"
     return "$needs_human"
   fi
   if [[ ! -x "$droidcli" ]]; then
     fail ssh "the ssh entry's droidcli is not executable: $droidcli" \
-      "rebuild droidcli or rerun droidcli devpod ssh-config, then: ${0##*/} restart"
+      "rebuild droidcli or rerun droidcli devbox ssh-config, then: ${0##*/} restart"
     return "$needs_human"
   fi
   pass ssh "droidcli entry via $droidcli"
 }
 
-# droidcli and its ProxyCommand authenticate with Application Default
-# Credentials. When the Workspace reauth window lapses they fail with
-# invalid_rapt; retrying picks the tunnel back up after a re-login.
+# Runs one gcloud token command with stdin closed, so a person running status
+# is never prompted to reauthenticate.
+gcloud_token() {
+  local kind="$1" err
+  shift
+  err="$(gcloud "$@" 2>&1 >/dev/null </dev/null)" && return 0
+  if [[ "$err" == *"Reauthentication failed"* || "$err" == *invalid_rapt* ||
+    "$err" == *invalid_grant* ]]; then
+    err="credentials need reauthentication"
+  else
+    err="$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)"
+  fi
+  fail gcloud "$kind token failed: $err" "gcloud auth login --update-adc"
+  return "$transient"
+}
+
+# droidcli's API calls authenticate with ADC and the ProxyCommand's gcloud
+# tunnel with gcloud's own login. When the Workspace reauth window lapses
+# either fails; `gcloud auth login --update-adc` renews both, and retrying
+# picks the tunnel back up after the re-login.
 check_gcloud() {
-  local err
   if ! command -v gcloud >/dev/null; then
     fail gcloud "gcloud is not on PATH ($PATH)" "install gcloud-cli"
     return "$needs_human"
   fi
-  if ! err="$(gcloud auth application-default print-access-token 2>&1 >/dev/null)"; then
-    if [[ "$err" == *invalid_rapt* || "$err" == *invalid_grant* ]]; then
-      err="credentials need reauthentication (invalid_rapt)"
-    else
-      err="$(printf '%s\n' "$err" | grep -v '^[[:space:]]*$' | tail -n 1)"
-    fi
-    fail gcloud "application-default token failed: $err" \
-      "gcloud auth application-default login"
-    return "$transient"
-  fi
-  pass gcloud "application-default credentials valid"
+  gcloud_token login auth print-access-token || return
+  gcloud_token application-default auth application-default print-access-token || return
+  pass gcloud "login and application-default credentials valid"
 }
 
 check_workstation() {
   local json err state errfile
   errfile="$(mktemp)"
-  if ! json="$("$droidcli" devpod list --json --log-level=error 2>"$errfile")"; then
+  if ! json="$("$droidcli" devbox list --json 2>"$errfile")"; then
     err="$(grep -v '^[[:space:]]*$' "$errfile" | tail -n 1)"
     rm -f "$errfile"
-    fail workstation "droidcli devpod list failed: $err" \
-      "run droidcli devpod list by hand to see the full error"
+    fail workstation "droidcli devbox list failed: $err" \
+      "run droidcli devbox list by hand to see the full error"
     return "$transient"
   fi
   rm -f "$errfile"
   if ! state="$(jq -er --arg box "$box" \
     'first(.[] | select(.name == $box) | .state) // ""' <<<"$json")"; then
-    fail workstation "unreadable droidcli devpod list output" \
-      "run droidcli devpod list --json by hand"
+    fail workstation "unreadable droidcli devbox list output" \
+      "run droidcli devbox list --json by hand"
     return "$transient"
   fi
   case "$state" in
@@ -153,16 +165,23 @@ check_workstation() {
         return "$transient"
       fi
       say "      workstation: $box stopped; starting it"
-      if ! "$droidcli" devpod start --yes --log-level=error "$box"; then
-        fail workstation "droidcli devpod start $box failed" \
-          "run droidcli devpod start $box by hand to see the full error"
+      # --no-wait: the forward needs the box running, not agentd, and start
+      # otherwise waits up to fifteen minutes for agentd.
+      if ! "$droidcli" devbox start -w "$box" --no-wait; then
+        fail workstation "droidcli devbox start -w $box failed" \
+          "run droidcli devbox start -w $box by hand to see the full error"
         return "$transient"
       fi
       pass workstation "$box started"
       ;;
     "")
-      fail workstation "$box is not one of your devpods" \
-        "create one with droidcli devpod create, or correct DEVBOX_WS in ~/.devbox.local, then: ${0##*/} restart"
+      fail workstation "$box is not one of your devboxes" \
+        "declare it in your devbox config and run droidcli devbox apply, or correct DEVBOX_WS in ~/.devbox.local, then: ${0##*/} restart"
+      return "$needs_human"
+      ;;
+    NOT_CREATED)
+      fail workstation "$box is not created; your devbox config declares it" \
+        "droidcli devbox apply, then: ${0##*/} restart"
       return "$needs_human"
       ;;
     *)

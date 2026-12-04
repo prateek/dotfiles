@@ -4,7 +4,7 @@ doc_type: plan
 summary: "Runs the dotfiles and headless Orca on the work-provisioned Linux devbox, defining ownership between the devbox bootstrap, agent sync, image, and chezmoi"
 owner: Prateek
 created: 2026-09-24
-updated: 2026-11-16
+updated: 2026-12-03
 related:
   - ../adr/0040-devbox-machine-type.md
   - ../adr/0043-devbox-os-gating.md
@@ -103,9 +103,9 @@ and credential settings win.
   agent, on machines with the `devbox_orca_tunnel` feature (work). It runs
   `~/.local/bin/devbox-orca-tunnel run`, which reads `DEVBOX_WS` from
   `~/.devbox.local` on every start and forwards 127.0.0.1:16768 to the box's
-  6768 over the `droidcli devpod ssh-config` Host entry. Before each connect
-  it walks ordered preconditions (box name, ssh entry, gcloud application
-  default credentials, workstation state, free local port) and logs one
+  6768 over the `droidcli devbox ssh-config` Host entry. Before each connect
+  it walks ordered preconditions (box name, ssh entry, gcloud's own login and
+  application default credentials, workstation state, free local port) and logs one
   ok/FAIL line each, with the fix under the first failure;
   `devbox-orca-tunnel status` prints the same checks read-only. `run` starts a
   stopped box, because Cloud Workstations stops always-on boxes fleet-wide
