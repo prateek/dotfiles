@@ -24,9 +24,17 @@ setup() {
   stub pgrep 'grep -Eq -- "${*: -1}" "$PROCESSES"'
   stub pkill 'grep -Ev -- "${*: -1}" "$PROCESSES" >"$PROCESSES.next"; mv "$PROCESSES.next" "$PROCESSES"'
   stub getent 'echo "me:x:1000:1000::/home/me:/bin/bash"'
+  # $DPKG_JOURNAL stands for the journal a dpkg run cut off mid-install leaves.
+  # --configure -a replays it and finishes an unpacked or half-configured
+  # package, but not a half-installed one, which needs its package again.
+  export DPKG_JOURNAL="$FIXTURE/dpkg-journal"
   stub dpkg 'case "$1" in
   --print-architecture) echo amd64 ;;
   --compare-versions) [[ "$3" == lt && "$2" != "$4" && "$(printf "%s\n" "$2" "$4" | sort -V | head -n 1)" == "$2" ]] ;;
+  --configure)
+    rm -f "$DPKG_JOURNAL"
+    read -r version state <"$ORCA_INSTALLED" 2>/dev/null || true
+    [[ "$state" != unpacked && "$state" != half-configured ]] || printf %s "$version" >"$ORCA_INSTALLED" ;;
 esac'
   # $ORCA_INSTALLED holds the version dpkg knows and, after a failed install,
   # the state it was left in.
@@ -51,6 +59,7 @@ esac'
   [[ -z "${APT_LISTS_LOCKED:-}" ]] || { echo "E: Could not get lock /var/lib/apt/lists/lock" >&2; exit 100; }
   exit 0
 fi
+[[ ! -e "$DPKG_JOURNAL" ]] || { echo "E: dpkg was interrupted, you must manually run dpkg --configure -a to correct the problem." >&2; exit 100; }
 if [[ -n "${APT_LOCK_HELD:-}" ]] && [[ "$APT_LOCK_HELD" == forever || " $* " != *" -o DPkg::Lock::Timeout="* ]]; then
   echo "E: Could not get lock /var/lib/dpkg/lock-frontend" >&2
   exit 100
@@ -298,6 +307,46 @@ YAML
   assert_output 1
   run grep -c '^# orca-ide 9.8.8$' "$XDG_STATE_HOME/orca-headless/run"
   assert_output 1
+}
+
+@test "An install that dpkg left interrupted is finished before the reinstall" {
+  # The box stopped mid-install: dpkg left its journal, and apt refuses to
+  # install anything until dpkg replays it.
+  printf '9.8.7 half-installed' >"$ORCA_INSTALLED"
+  : >"$DPKG_JOURNAL"
+  run_bash 0 "$script" start
+  assert_success
+  [[ "$stderr" == *"ready on remote port 6768"* ]]
+  run grep -c '^dpkg --configure -a$' "$RECONCILE_LOG"
+  assert_output 1
+  run cat "$ORCA_INSTALLED"
+  assert_output "9.8.7"
+}
+
+@test "A withdrawn release finishes a newer install left half-configured, without its package" {
+  printf '9.8.8 half-configured' >"$ORCA_INSTALLED"
+  run_bash 0 "$script" start
+  assert_success
+  run grep -c '^dpkg --configure -a$' "$RECONCILE_LOG"
+  assert_output 1
+  run grep -c '^# orca-ide 9.8.8$' "$XDG_STATE_HOME/orca-headless/run"
+  assert_output 1
+}
+
+@test "A withdrawn release does not downgrade a broken newer install whose package is gone" {
+  printf '9.8.8 half-installed' >"$ORCA_INSTALLED"
+  run_bash 1 "$script" start
+  [[ "$stderr" == *"Orca 9.8.8 is only partly installed, and its package is no longer cached"* ]]
+  run grep -E '^apt-get .*install' "$RECONCILE_LOG"
+  assert_failure
+  [[ ! -e "$STUB_SESSION" ]]
+}
+
+@test "A reconcile that finds the lock taken names the run holding it" {
+  run_bash 0 "$script" start
+  stub flock 'exit 1'
+  run_bash 1 "$script" pair
+  [[ "$stderr" == *"another reconcile (start since "*") is still running; a start can wait up to 15 minutes for another apt run"* ]]
 }
 
 @test "Pairing after an install that failed partway names the failure" {
