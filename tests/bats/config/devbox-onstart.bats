@@ -49,7 +49,8 @@ wait_for_log() {
 }
 
 @test "The first apply selects devbox, applies, marks success, and starts Orca" {
-  DEVBOX_ORCA_HEADLESS_ENABLED=true run_bash 0 "$script" --first-apply
+  unset DEVBOX_ORCA_HEADLESS_ENABLED
+  run_bash 0 "$script" --first-apply
   assert_success
   [ -e "$state/devbox-first-apply.done" ]
   run cat "$ONSTART_LOG"
@@ -67,11 +68,13 @@ wait_for_log() {
   assert_failure
 }
 
-@test "Later boots only reconcile Orca, detached, as the env says" {
+@test "Later boots only reconcile Orca, detached, and only an explicit false stops it" {
   stub setsid 'exec "$@"'
   mkdir -p "$state"
   touch "$state/devbox-first-apply.done"
-  DEVBOX_ORCA_HEADLESS_ENABLED=true run_bash 0 "$script"
+  # The devbox platform sets no DEVBOX_ORCA_HEADLESS_ENABLED.
+  unset DEVBOX_ORCA_HEADLESS_ENABLED
+  run_bash 0 "$script"
   assert_success
   wait_for_log "orca-devpod-reconcile start"
   DEVBOX_ORCA_HEADLESS_ENABLED=false run_bash 0 "$script"

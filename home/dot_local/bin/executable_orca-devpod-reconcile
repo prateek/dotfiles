@@ -41,6 +41,7 @@ offer="$state_dir/pairing-offer"
 run_script="$state_dir/run"
 orca_ide="${ORCA_IDE_BIN:-/usr/bin/orca-ide}"
 pairing=0
+update_failed=0
 
 # Status goes to stderr so stdout carries only the pairing code.
 log_info() {
@@ -54,6 +55,16 @@ die() {
 
 require_command() {
   command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+}
+
+# Runs "$@" in a subshell with errexit and sets attempt_rc to its status, so a
+# failure, including die, ends only that step. Call it as a plain command:
+# inside an if, || or && bash ignores errexit, even where it is set again.
+attempt() {
+  set +e
+  (set -e; "$@")
+  attempt_rc=$?
+  set -e
 }
 
 # Prints "<version> <sha512>" for the amd64 .deb a release manifest names.
@@ -214,17 +225,31 @@ prune_cache() {
   done
 }
 
+# Prints the orca-ide version dpkg knows and its state: "installed", or
+# "unpacked" or "half-configured" after an install that failed partway.
+installed_package() {
+  dpkg-query -W -f='${Version} ${db:Status-Status}\n' orca-ide 2>/dev/null || true
+}
+
+# Another apt run, such as apt-daily at boot, can hold the dpkg lock for
+# minutes, so wait for it. apt 2.8 applies the timeout only to the dpkg lock,
+# not to the lists lock apt-get update takes.
+apt_get() {
+  timeout 1800 sudo -n env DEBIAN_FRONTEND=noninteractive \
+    apt-get -o DPkg::Lock::Timeout=900 "$@"
+}
+
 install_orca() {
   local -a apt_args=(install -y)
   local architecture
-  local installed_version=""
+  local installed_version="" installed_state=""
 
   architecture="$(dpkg --print-architecture)"
   [[ "$architecture" == "amd64" ]] ||
     die "unsupported architecture: $architecture"
 
   resolve_release
-  installed_version="$(dpkg-query -W -f='${Version}' orca-ide 2>/dev/null || true)"
+  read -r installed_version installed_state <<<"$(installed_package)"
   # Never downgrade unattended: an older build would start on state the newer
   # one wrote. When upstream withdraws a release, keep serving the installed
   # one until a newer release appears.
@@ -254,16 +279,20 @@ install_orca() {
     mv -f "$fetched_manifest" "$manifest"
   fi
 
-  if [[ "$installed_version" != "$orca_version" || ! -x "$orca_ide" ]]; then
+  if [[ "$installed_version $installed_state" != "$orca_version installed" ||
+    ! -x "$orca_ide" ]]; then
     log_info "installing Orca $orca_version${installed_version:+ over $installed_version}"
     if [[ -n "$installed_version" ]]; then
       apt_args+=(--reinstall)
     fi
     # The .deb pulls dependencies, and the image's package lists can be stale.
-    timeout 900 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update -qq
-    timeout 900 sudo -n env DEBIAN_FRONTEND=noninteractive apt-get "${apt_args[@]}" "$deb"
+    # Stale lists fail only a new dependency, and another apt holding the
+    # lists lock fails the update at once, so install anyway.
+    apt_get update -qq ||
+      log_info "could not refresh the package lists; installing with the current ones"
+    apt_get "${apt_args[@]}" "$deb"
 
-    [[ "$(dpkg-query -W -f='${Version}' orca-ide 2>/dev/null)" == "$orca_version" ]] ||
+    [[ "$(installed_package)" == "$orca_version installed" ]] ||
       die "Orca $orca_version was not installed"
     [[ -x "$orca_ide" ]] || die "$orca_ide is not executable"
   fi
@@ -383,10 +412,33 @@ claim_offer() {
   rm -f "$offer"
 }
 
-start_server() {
-  local ready_rc
+# True when a server is up and has reported ready.
+server_up() {
+  tmux has-session -t "$ORCA_SESSION" 2>/dev/null && ready 2>/dev/null
+}
 
-  install_orca
+# Serves the latest release. When the update fails, it sets update_failed and
+# serves the installed version, or, when an install failed partway, leaves a
+# running server serving: the server stops only when nothing can serve.
+start_server() {
+  local ready_rc installed_state
+
+  update_failed=0
+  attempt install_orca
+  [[ "$attempt_rc" -eq 0 ]] || update_failed=1
+  read -r orca_version installed_state <<<"$(installed_package)"
+  if [[ "$installed_state" != installed || ! -x "$orca_ide" ]]; then
+    if server_up; then
+      log_info "the Orca update failed; the running server keeps serving"
+      return
+    fi
+    die "the Orca update failed, and no installed Orca can serve"
+  fi
+  deb="$cache_root/$orca_version/orca-ide_${orca_version}_amd64.deb"
+  if [[ "$update_failed" -eq 1 ]]; then
+    log_info "the Orca update failed; serving the installed Orca $orca_version"
+  fi
+
   if serving_current; then
     prune_cache
     log_info "already ready on remote port $ORCA_PORT"
@@ -404,7 +456,8 @@ start_server() {
     if ready; then
       chmod 700 "$config_dir" 2>/dev/null || true
       # Only now, so a release that fails to start leaves its predecessor.
-      prune_cache
+      # After a failed update, the next attempt can reuse its download.
+      [[ "$update_failed" -eq 1 ]] || prune_cache
       log_info "ready on remote port $ORCA_PORT"
       return
     else
@@ -459,6 +512,10 @@ case "$action" in
     else
       require_command crontab
       log_info "start at $(date -u +%FT%TZ)"
+      # Schedule first, so a start that cannot serve is retried by the next
+      # daily run; a crontab that cannot be read must not stop the start.
+      attempt schedule_update
+      schedule_rc="$attempt_rc"
       # Close an open pairing window first: the install below can fail, and
       # start must not leave the window open when it does.
       if [[ -f "$run_script" ]] && ! grep -q -- '--no-pairing' "$run_script"; then
@@ -466,7 +523,7 @@ case "$action" in
         stop_server
       fi
       start_server
-      schedule_update
+      [[ "$update_failed" -eq 0 && "$schedule_rc" -eq 0 ]] || exit 1
     fi
     ;;
   stop)

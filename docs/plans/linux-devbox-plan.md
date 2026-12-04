@@ -4,7 +4,7 @@ doc_type: plan
 summary: "Runs the dotfiles and headless Orca on the work-provisioned Linux devbox, defining ownership between the devbox bootstrap, agent sync, image, and chezmoi"
 owner: Prateek
 created: 2026-09-24
-updated: 2026-12-03
+updated: 2026-12-04
 related:
   - ../adr/0040-devbox-machine-type.md
   - ../adr/0043-devbox-os-gating.md
@@ -81,12 +81,19 @@ and credential settings win.
   and the previous package stays cached until the new server reports ready.
   It never downgrades a running install: if upstream withdraws a release,
   the box keeps the installed one until a newer release appears.
+  It installs before it stops anything and waits up to 15 minutes for the
+  dpkg lock, which the boot's own apt runs hold. When the update still fails,
+  a running server keeps serving, or else the installed version starts; only
+  a box with nothing installed stays stopped, until the daily run retries.
   `start` also adds itself to the user crontab daily at 09:00 in the box's
   timezone, UTC, since the box stays up for weeks; a run that finds a newer
   release restarts the server and ends live Orca terminals. The entry runs
   through the login shell, logs to `~/.local/state/orca-headless/update.log`,
-  and leaves other crontab entries alone; `stop` removes it. The onstart hook's `DEVBOX_ORCA_HEADLESS_ENABLED` decides whether it
-  starts. Orca's server binds `0.0.0.0` behind the Cloud Workstation IAM
+  and leaves other crontab entries alone; `stop` removes it. `start`
+  schedules the entry before it installs, so even a failed start is retried.
+  The onstart hook runs `start` on every boot, or `stop` when
+  `DEVBOX_ORCA_HEADLESS_ENABLED=false`. The work repo's devbox platform sets
+  no such variable, so unset means start. Orca's server binds `0.0.0.0` behind the Cloud Workstation IAM
   gateway, per-device tokens, and end-to-end encryption. `start` always serves
   with `--no-pairing`, so no serve log can enroll a device. Pairing runs from
   the Mac with the `devbox-orca-pair` skill, which lives in the work overlay's

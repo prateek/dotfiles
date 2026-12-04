@@ -28,7 +28,11 @@ setup() {
   --print-architecture) echo amd64 ;;
   --compare-versions) [[ "$3" == lt && "$2" != "$4" && "$(printf "%s\n" "$2" "$4" | sort -V | head -n 1)" == "$2" ]] ;;
 esac'
-  stub dpkg-query 'cat "$ORCA_INSTALLED" 2>/dev/null'
+  # $ORCA_INSTALLED holds the version dpkg knows and, after a failed install,
+  # the state it was left in.
+  stub dpkg-query '[[ -s "$ORCA_INSTALLED" ]] || exit 1
+read -r version state <"$ORCA_INSTALLED" || true
+printf "%s %s\\n" "$version" "${state:-installed}"'
   # Serves the manifest while it exists, and the package payload otherwise.
   stub curl 'url="${*: -1}"
 while (($#)); do [[ "$1" != --output ]] || out="$2"; shift; done
@@ -38,10 +42,21 @@ case "$url" in
 esac'
   stub sudo 'shift; "$@"'
   stub timeout 'shift; "$@"'
-  # Installing a package makes dpkg-query report the version in its file name,
-  # even when APT_FAIL makes the install fail after unpacking.
-  stub apt-get 'package="${*: -1}"
-[[ "$package" != *.deb ]] || { package="${package##*/orca-ide_}"; printf %s "${package%_amd64.deb}" >"$ORCA_INSTALLED"; }
+  # Another apt holds the lists lock under APT_LISTS_LOCKED, failing an update
+  # at once, as apt 2.8 does whatever its lock timeout. It holds the dpkg lock
+  # under APT_LOCK_HELD, releasing it within a DPkg::Lock::Timeout wait unless
+  # the value is "forever". Installing a package makes dpkg-query report the
+  # version in its file name, left unpacked when APT_FAIL fails the install.
+  stub apt-get 'if [[ " $* " == *" update "* ]]; then
+  [[ -z "${APT_LISTS_LOCKED:-}" ]] || { echo "E: Could not get lock /var/lib/apt/lists/lock" >&2; exit 100; }
+  exit 0
+fi
+if [[ -n "${APT_LOCK_HELD:-}" ]] && [[ "$APT_LOCK_HELD" == forever || " $* " != *" -o DPkg::Lock::Timeout="* ]]; then
+  echo "E: Could not get lock /var/lib/dpkg/lock-frontend" >&2
+  exit 100
+fi
+package="${*: -1}"
+[[ "$package" != *.deb ]] || { package="${package##*/orca-ide_}"; printf "%s%s" "${package%_amd64.deb}" "${APT_FAIL:+ unpacked}" >"$ORCA_INSTALLED"; }
 [[ -z "${APT_FAIL:-}" ]] || exit 100'
   stub crontab '[[ -z "${CRONTAB_BROKEN:-}" ]] || { echo "crontab: cannot read the spool" >&2; exit 1; }
 case "$1" in
@@ -141,10 +156,10 @@ stub() {
   run_bash 0 "$script" start
   assert_success
   [[ "$stderr" == *"installing Orca 9.8.7 over 9.8.6"* ]]
-  run grep -E '^(curl .*/download/|apt-get install)' "$RECONCILE_LOG"
+  run grep -E '^(curl .*/download/|apt-get .*install)' "$RECONCILE_LOG"
   assert_line --index 0 --partial "https://github.com/stablyai/orca/releases/latest/download/latest-linux.yml"
   assert_line --index 1 --partial "https://github.com/stablyai/orca/releases/download/v9.8.7/orca-ide_9.8.7_amd64.deb"
-  assert_line --index 2 "apt-get install -y --reinstall $deb"
+  assert_line --index 2 "apt-get -o DPkg::Lock::Timeout=900 install -y --reinstall $deb"
   [[ -f "$deb" && ! -e "${old%/*}" ]]
   run grep -c '^orca-ide serve ' "$RECONCILE_LOG"
   assert_output 1
@@ -155,9 +170,12 @@ stub() {
   printf 9.8.6 >"$ORCA_INSTALLED"
   run_bash 1 "$script" start
   [[ "$stderr" == *"checksum mismatch for downloaded Orca package"* ]]
-  run grep -E '^(apt-get install|orca-ide) ' "$RECONCILE_LOG"
+  run grep -E '^apt-get .*install' "$RECONCILE_LOG"
   assert_failure
   [[ ! -e "$deb" ]]
+  # The installed version serves instead.
+  run grep -c '^# orca-ide 9.8.6$' "$XDG_STATE_HOME/orca-headless/run"
+  assert_output 1
 }
 
 @test "Start reuses the last manifest when the release cannot be fetched" {
@@ -215,18 +233,64 @@ YAML
   [[ -f "$deb" && ! -s "$deb" ]]
 }
 
-@test "A newer release restarts a running server, even after its install failed partway" {
+@test "An install that fails partway leaves the server serving, and the next start reinstalls" {
   run_bash 0 "$script" start
   release 9.8.8
-  # apt unpacks 9.8.8, then fails: dpkg reports the new version from here on.
-  APT_FAIL=1 run_bash 100 "$script" start
+  # apt unpacks 9.8.8, then fails: dpkg knows 9.8.8, but not as installed.
+  APT_FAIL=1 run_bash 1 "$script" start
+  [[ "$stderr" == *"the running server keeps serving"* ]]
+  [[ -e "$STUB_SESSION" ]]
   : >"$RECONCILE_LOG"
   run_bash 0 "$script" start
   assert_success
   [[ "$stderr" != *"already ready"* ]]
+  run grep -c "^apt-get .*install -y --reinstall .*orca-ide_9.8.8_amd64.deb$" "$RECONCILE_LOG"
+  assert_output 1
   run grep -cE '^(tmux kill-session|orca-ide serve) ' "$RECONCILE_LOG"
   assert_output 2
   [[ ! -e "$deb" && -f "$XDG_CACHE_HOME/orca/9.8.8/orca-ide_9.8.8_amd64.deb" ]]
+}
+
+@test "Start on a fresh boot waits for another apt's locks instead of failing" {
+  # A stop/start discards /usr, so nothing is installed or serving.
+  rm "$ORCA_INSTALLED"
+  APT_LISTS_LOCKED=1 APT_LOCK_HELD=1 run_bash 0 "$script" start
+  assert_success
+  [[ "$stderr" == *"could not refresh the package lists"* ]]
+  [[ "$stderr" == *"ready on remote port 6768"* ]]
+  run cat "$ORCA_INSTALLED"
+  assert_output "9.8.7"
+}
+
+@test "A failed update starts the installed Orca when no server is running" {
+  release 9.8.8
+  APT_LOCK_HELD=forever run_bash 1 "$script" start
+  [[ "$stderr" == *"the Orca update failed; serving the installed Orca 9.8.7"* ]]
+  [[ "$stderr" == *"ready on remote port 6768"* ]]
+  [[ -e "$STUB_SESSION" ]]
+  run grep -c '^# orca-ide 9.8.7$' "$XDG_STATE_HOME/orca-headless/run"
+  assert_output 1
+  # The failed update's download stays cached for the next attempt.
+  [[ -f "$XDG_CACHE_HOME/orca/9.8.8/orca-ide_9.8.8_amd64.deb" ]]
+}
+
+@test "Pairing after a failed update pairs on the installed Orca" {
+  run_bash 0 "$script" start
+  release 9.8.8
+  DEB_FAIL=1 run_bash 0 "$script" pair
+  assert_success
+  assert_output "orca://pair?code=secret"
+  run grep -c '^# orca-ide 9.8.7$' "$XDG_STATE_HOME/orca-headless/run"
+  assert_output 1
+}
+
+@test "A start that cannot serve anything still schedules the daily retry" {
+  rm "$ORCA_INSTALLED"
+  APT_LOCK_HELD=forever run_bash 1 "$script" start
+  [[ "$stderr" == *"no installed Orca can serve"* ]]
+  [[ ! -e "$STUB_SESSION" ]]
+  run grep -c 'orca-devpod-reconcile daily update' "$CRONTAB_FILE"
+  assert_output 1
 }
 
 @test "Stop ends the detached server and PTY daemon, and nothing else" {
@@ -262,7 +326,10 @@ YAML
   release 9.8.8
   DEB_FAIL=1 run_bash 1 "$script" start
   [[ "$stderr" == *"closing the pairing window"* ]]
-  [[ ! -e "$STUB_SESSION" && ! -e "$XDG_STATE_HOME/orca-headless/run" ]]
+  [[ "$stderr" == *"serving the installed Orca 9.8.7"* ]]
+  run grep -c -- '--no-pairing' "$XDG_STATE_HOME/orca-headless/run"
+  assert_output 1
+  [[ ! -e "$XDG_STATE_HOME/orca-headless/pairing-offer" ]]
 }
 
 @test "A crontab that cannot be read is left alone, and stop still stops the server" {
