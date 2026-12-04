@@ -82,9 +82,11 @@ and credential settings win.
   It never downgrades a running install: if upstream withdraws a release,
   the box keeps the installed one until a newer release appears.
   It installs before it stops anything and waits up to 15 minutes for the
-  dpkg lock, which the boot's own apt runs hold. When the update still fails,
-  a running server keeps serving, or else the installed version starts; only
-  a box with nothing installed stays stopped, until the daily run retries.
+  dpkg lock, which the boot's own apt runs hold; it first lets dpkg finish an
+  install that was cut off. When the update still fails, a running server
+  keeps serving, or else the installed version starts. The server stays
+  stopped only when no version is fully installed and none is already
+  running, until the daily run retries.
   `start` also adds itself to the user crontab daily at 09:00 in the box's
   timezone, UTC, since the box stays up for weeks; a run that finds a newer
   release restarts the server and ends live Orca terminals. The entry runs
