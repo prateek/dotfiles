@@ -94,7 +94,7 @@ class BrewfileTests(RepoTestCase):
     def test_mise_owns_gog_while_homebrew_owns_crit(self):
         tools = self.mise_tools("personal")
         self.assertFalse(any("tomasz-tomczyk/crit" in key for key in tools))
-        self.assertEqual(tools["github:openclaw/gogcli"], {"version": "latest", "exe": "gog"})
+        self.assertEqual(tools["github:openclaw/gogcli"], "latest")
 
     def test_mise_agent_harnesses_follow_agent_clis(self):
         omp, pi, gemini = "github:can1357/oh-my-pi", "npm:@earendil-works/pi-coding-agent", "npm:@google/gemini-cli"
