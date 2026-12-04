@@ -28,4 +28,4 @@ check_handoff() {
 {{ range .handoffs }}
 check_handoff {{ .repo | quote }} {{ .path | quote }}
 {{- end }}
-{{- end }}
+{{- end -}}

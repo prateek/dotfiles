@@ -25,4 +25,4 @@ fi
 if neru services status --json 2>/dev/null | grep -Eq '"running": *true'; then
   neru config reload >/dev/null 2>&1 || warn "neru: config reload failed; run: neru config reload"
 fi
-{{- end }}
+{{- end -}}
