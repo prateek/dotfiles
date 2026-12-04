@@ -1,7 +1,7 @@
 ---
 name: wiki-ingest
 description: >
-  Ingest new documents, raw text, folders, or URLs into the Obsidian wiki as distilled, linked knowledge. Use for general wiki ingestion when no more specific ingest skill applies, including processing _raw/ staged content.
+  Ingest new documents, raw text, folders, URLs, meeting transcripts, or voice notes into the Obsidian wiki as distilled, linked knowledge. Use for general wiki ingestion when no more specific ingest skill applies, including processing _raw/ staged content and "ingest my meetings" / "pull my Granola or Wispr notes".
 ---
 
 # Obsidian Ingest — Document Distillation
@@ -110,14 +110,17 @@ When the source is a large directory of docs, plan the parallel dispatch first:
 obsidian-wiki batch-plan "$OBSIDIAN_VAULT_PATH" <source-dir> --pretty
 ```
 
-This outputs a JSON plan with `batches` (each a list of files + total_bytes + kind counts) and `stats` (total, to_ingest, skipped_unchanged).
+This outputs a JSON plan with `batches` (each a list of files + total_bytes + kind counts) and `stats` (total_files, to_ingest, skipped_unchanged, skipped_okignored).
+
+The source folder you name is planned even if the vault's `.okignore` lists it (a `_sources/` entry that keeps lint off raw sources doesn't block ingesting them). `.okignore` entries for paths deeper inside it still apply, and `stats.skipped_okignored` counts the files they excluded.
 
 **What to do with the plan:**
 
-1. **Check `stats.skipped_unchanged`** — report to the user how many files are being skipped (already ingested, hash unchanged).
-2. **If `batch_count == 0`** — all files are unchanged. Tell the user and stop.
+1. **Check `stats.skipped_unchanged`** — report to the user how many files are being skipped (already ingested, hash unchanged). If `stats.skipped_okignored` is non-zero, report that too.
+2. **If `batch_count == 0`** — say why, from the stats: `total_files == 0` with `skipped_okignored > 0` means `.okignore` excluded every file; `total_files == 0` otherwise means the folder holds nothing ingestible; `skipped_unchanged == total_files` means every file is already ingested. Tell the user which one and stop.
 3. **If `batch_count == 1`** — proceed with the single batch as a normal Step 1 ingest.
-4. **If `batch_count > 1`** — dispatch each batch as a **parallel subagent** (multiple Agent tool calls in a single message). Each subagent receives a message like:
+4. **Before dispatching anything**, run `obsidian-wiki ingest-guard` on the source directory (see Step 4). Resolve every `blocked` source first. Move any `siblings` into one batch, because subagents running in parallel can't see each other's writes.
+5. **If `batch_count > 1`** — dispatch each batch as a **parallel subagent** (multiple Agent tool calls in a single message). Each subagent receives a message like:
    ```
    Ingest these files into the wiki at $OBSIDIAN_VAULT_PATH using wiki-ingest Step 1 onward:
    <list of file paths from this batch>
@@ -166,7 +169,8 @@ Read the source(s) the user wants to ingest. In append mode, skip files the mani
 - PDF (`.pdf`) — use the Read tool with page ranges. For **academic papers** (arXiv/conference), see *Academic papers* below — re-read figure- and equation-dense pages with vision so the architecture diagram, key equations, and results tables aren't lost.
 - Web clippings — markdown files from Obsidian Web Clipper
 - **Structured data** (`.json`, `.jsonl`, `.csv`, `.tsv`, `.html`) — parse the structure first, then distill the knowledge it carries. See *Unstructured & conversational sources* below.
-- **Chat / conversation exports** — ChatGPT `conversations.json`, Slack/Discord channel JSON, timestamped chat logs, meeting transcripts. See *Unstructured & conversational sources* below.
+- **Chat / conversation exports** — ChatGPT `conversations.json`, Slack/Discord channel JSON, timestamped chat logs. See *Unstructured & conversational sources* below.
+- **Meeting transcripts and voice notes** — `.vtt`, `.srt`, recorder exports (Granola, Wispr Flow, Otter, Zoom), anything in `_raw/meetings/`. See *Meeting and voice-note sources* below.
 - **Images** (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) — *requires a vision-capable model*. Use the Read tool, which renders the image into your context. Treat screenshots, whiteboard photos, diagrams, and slide captures as first-class sources. If your model doesn't support vision, skip image sources and tell the user which files were skipped so they can re-run with a vision-capable model.
 
 Note the source path — you'll need it for provenance tracking.
@@ -191,9 +195,13 @@ Common chat export shapes:
 
 **Large files:** read in chunks with offset/limit — don't load a 10 MB JSON at once. **Encoding issues:** if text is garbled, mention it to the user and move on. **Binary files:** skip them (except images, which are first-class via the Read tool).
 
+### Meeting and voice-note sources
+
+When the source is a **call or meeting transcript** or a **dictated voice note**, or the user asks to pull meetings from a connected tool ("ingest my meetings", "pull my Granola / Wispr notes"), **read `references/meeting-sources.md` and follow it.** It covers fetching only what was asked for into `_raw/meetings/`, dedup by `meeting:<provider>/<id>`, normalising with `obsidian-wiki transcript` (read the condensed output, not the raw file), the five things to extract, one meeting page plus updates to entity, project and playbook pages, owner commitments into `memory todo`, visibility defaults for customer calls, and candidate facts that are never auto-approved. The rest of this skill (trust boundary, Raw Mode archiving, supersession, QMD refresh) still applies.
+
 ### Web URL sources
 
-When the source is a **web URL** (`/ingest-url <url>`, "add this URL", "ingest this link", "save this page", or a pasted link), the flow is different: detect the current project, fetch with `defuddle`/`WebFetch`, then file the page into the detected project's `references/` folder or fall back to `misc/` with affinity scoring for later promotion. **Read `references/url-sources.md` and follow it** — it covers project detection, clean extraction, dedup, slug generation, project-vs-misc frontmatter, affinity scoring, stub handling on fetch failure, and the `INGEST_URL` log/manifest format. The rest of this skill (config, trust boundary, QMD refresh) still applies.
+When the source is a **web URL** (`/ingest-url <url>`, "add this URL", "ingest this link", "save this page", or a pasted link), the flow is different: detect the current project, fetch with `defuddle`/`WebFetch` (or `firecrawl`, else Jina Reader, for PDFs and JavaScript-rendered pages), then file the page into the detected project's `references/` folder or fall back to `misc/` with affinity scoring for later promotion. **Read `references/url-sources.md` and follow it** — it covers project detection, clean extraction, dedup, slug generation, project-vs-misc frontmatter, affinity scoring, stub handling on fetch failure, and the `INGEST_URL` log/manifest format. The rest of this skill (config, trust boundary, QMD refresh) still applies.
 
 ### Multimodal branch (images)
 
@@ -360,6 +368,23 @@ Before writing anything, plan which pages to update or create. Cap the plan at `
 - If it's new, which category does it belong in?
 - What `[[wikilinks]]` should connect it to existing pages?
 
+**Optional decision layer.** If the user enabled it, run `obsidian-wiki decide triage <source> --vault "$OBSIDIAN_VAULT_PATH" --decide` before planning. Read the `shortlist` pages first. A `duplicate_skip` verdict needs one confirming read before you skip the source. On `undecided` or `failed_open`, plan as below. It never writes a page. See `wiki-decisions`.
+
+**One source file, one primary page.** A source's primary page is the `references/` (or equivalent) page that stands for the document itself. Derived concept and entity pages don't count. The same document often arrives twice: once as a conversion (`_raw/import/report.md`), later as the original (`report.pdf`). Stems, titles and hashes all differ between the two, so nothing else notices. Run the guard before writing:
+
+```bash
+obsidian-wiki ingest-guard "$OBSIDIAN_VAULT_PATH" <source1> [source2 ...]
+```
+
+It reduces each source name to an identity: document extensions (`.pdf`, `.docx`, `.pptx`, `.md`, …) are stripped and the rest slugged, so `Report.pdf.md` becomes `report`. It then reports which pages already claim that identity, by stem or by `title:`:
+
+- `create` — no page claims it. Name the new page after the identity: `references/report.md`, never `report.pdf.md`.
+- `update` — exactly one page claims it. That page is the primary page; update it instead of creating a new one. `prior_sources` shows the earlier ingest, for example the `_raw/` conversion.
+- `siblings` — other sources in this run with the same identity, such as `report.pdf` beside `report.docx`. They're one document, so write one page from them, not one page per file.
+- `blocked` (exit code 2) — two or more pages already claim it. Don't write a page for that source. List the candidates for the user and suggest `wiki-dedup` to merge them first.
+
+Run it again after the batch: a clean run reports no `blocked` sources.
+
 **Apply tier-aware filtering to existing pages** (see `llm-wiki/SKILL.md`, Importance Tiering section):
 
 | Tier | Update decision |
@@ -407,6 +432,7 @@ For each page in your plan:
 - Place in the correct category directory
 - Add `[[wikilinks]]` to at least 2-3 existing pages
 - Include the origin in the `sources` frontmatter field **and** a bottom **Sources** section (see Raw Mode snapshot provenance). YAML `sources:` is origin keys (`url:`, `agent:`, …), not the archive path. File/raw ingest: `snapshots set` (YAML `"[[_raw/_archived/stem|stem]]"`) plus `[[_raw/_archived/…]]` in the body. Live URL only if this ingest fetched the web with no snapshot.
+- Set `valid_from:` (`YYYY-MM-DD`) from the source's own date when it has one — see *Event time from the source* below.
 
 **If updating an existing page:**
 - Read the current page first
@@ -414,6 +440,23 @@ For each page in your plan:
 - Update the `updated` timestamp in frontmatter
 - Add the new origin to the `sources` list and to the bottom **Sources** section (same snapshot-vs-URL rules as create)
 - Resolve any contradictions between old and new information (note them if unresolvable)
+- **Invalidate superseded claims, don't delete them.** For each claim the new source contradicts, compare event dates (see *Event time from the source*). If the new source is dated later, it supersedes the old claim:
+  - Only part of the page is stale → rewrite the claim to the new value and move the old one under a `## History` section as `- <old claim> (valid <from> – <day before new source date>)`.
+  - The whole page is stale → set `valid_until:` to the day before the new source's date and `superseded_by: "[[new-page]]"` on the old page, and link the new page back to it. The old page stays in the vault as history.
+  - The new source is older, or either date is unknown → keep the current claim, and flag the conflict with `^[ambiguous]` instead of picking a winner.
+  - Log each invalidation: `obsidian-wiki memory log INVALIDATE page='<path>' by='<source>'`.
+- If the page already has `valid_from:` and this source's own date is earlier, lower it to that date. Never add `valid_from:` to a page that has none, and never raise one.
+
+**Keep every page well under 1 MB.** Obsidian can't open a Markdown file of roughly 1–2 MB: the window goes blank, and since Obsidian loads every file in the vault, the whole vault becomes unusable. A wiki page is distilled knowledge, so one that grows past ~100 KB has usually swallowed its source whole. Plan large sources as several pages in Step 4: one per subtopic, each in its own category, each answering one question, with a parent page that links to them. Never paste a whole converted document (PDF, export, transcript) into a page. When a page you're updating would cross that size, split it the same way rather than appending. `obsidian-wiki lint` reports anything over 1,000,000 bytes as `oversized_pages`.
+
+**Event time from the source.** `created`/`updated` are ingestion time and always come from `obsidian-wiki memory now`. The date the knowledge itself dates from goes in `valid_from:` (event time, read by `query --as-of`; see `docs/cli.md`). Take it from the source, in this order, and stop at the first hit:
+1. The source's frontmatter `created:` or `date:` (a `_raw/` note keeps its capture date here)
+2. A leading ISO date in the filename (`2026-03-14-slug.md`, as `wiki-capture` writes)
+3. A dated origin such as `conversation:2026-03-14` or `"<project> session (2026-03-14)"`
+
+Never use file mtime — it changes on copy and sync. Never write a date later than today (`obsidian-wiki memory now --date`): a future `valid_from` hides the page from current queries. If no date is found, omit `valid_from:`; the page is then current, as before. Set `valid_until:` only through the supersession step above: a later source that contradicts the claim is the only thing that can say when it stopped being true.
+
+**Relative dates resolve against the source's date, not today.** In conversations, transcripts, and session logs, "yesterday", "last week", or "two weeks ago" is relative to when that message was written. Convert it to an absolute `YYYY-MM-DD` using the message or session timestamp before writing it into a page or `valid_from:`. If the source has no timestamp, keep the relative phrase as quoted text and don't invent a date.
 
 **Populate `relationships:` when context is clear** — if Step 2 identified typed relationships between this page and another, add a `relationships:` block to the frontmatter (defined in `llm-wiki/SKILL.md`, Typed Relationships section). Only add entries where the source text makes the direction and type unambiguous. When in doubt, use `related_to` or omit the block. Example:
 
@@ -479,6 +522,8 @@ Also update `stats.total_sources_ingested` and `stats.total_pages`.
 
 **In parallel runs** (batch fan-out, or while the Docker server is writing the same vault), record sources with `obsidian-wiki cache-update` rather than hand-editing `.manifest.json`. That command takes an advisory lock, writes atomically, and normalises the key to the portable form; concurrent hand edits are a plain read-modify-write and silently drop whichever entry lands second. For a source with no portable path form, pass its pseudo-key explicitly: `obsidian-wiki cache-update <vault> <path> --key repo:github.com/owner/name`.
 
+When you ingest an original whose conversion was ingested earlier (`prior_sources` from `ingest-guard`), record the original too: `cache-update` it with `--pages` naming the same primary page. Then the next ingest of either file finds the other.
+
 If the manifest doesn't exist yet, create it with `version: 1`.
 
 **`index.md`, `log.md`, `hot.md`** — one command, not three hand edits:
@@ -487,7 +532,7 @@ If the manifest doesn't exist yet, create it with `version: 1`.
 obsidian-wiki memory sync INGEST source="path/to/source" \
   pages_created=N pages_updated=M \
   mode=append \
-  --takeaways "Fowler's decomposition argument now anchors the microservices cluster."
+  --takeaways "Fowler's decomposition argument now anchors the microservices cluster." --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 This appends the log line, reconciles `index.md` against the pages on disk, and
@@ -500,7 +545,7 @@ rewrites are exactly what this replaces.
 flag and the previous takeaways carry across unchanged. Use `--takeaways -` to
 pipe multi-line prose in on stdin.
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ### Step 8: Refresh QMD Wiki Index (optional — requires `QMD_WIKI_COLLECTION`)
 
@@ -556,6 +601,8 @@ After ingesting, verify:
 - [ ] Every new/updated page has a bottom **Sources** section with Obsidian wikilinks to `_raw/_archived/…` snapshots (or a live URL only if ingest was `/ingest-url` with no local file)
 - [ ] YAML `sources:` is origin keys (`url:`, `agent:`, …), not archive paths; after a `_raw/_archived/` move, `snapshots set` then `cache-update` ran on the archived path (YAML `snapshots:` is `"[[_raw/_archived/stem|stem]]"`, not Markdown links); clipping `source:`/`url` frontmatter is not copied in as the clickable source
 - [ ] Inferred and ambiguous claims are marked with `^[inferred]` / `^[ambiguous]`; `provenance:` frontmatter block is present on new and updated pages
+- [ ] `obsidian-wiki ingest-guard` reports no `blocked` source, and each source has a single primary page, named without its file extension
+- [ ] No page you wrote is anywhere near 1 MB (`oversized_pages` in `obsidian-wiki lint` is empty); large sources were split into focused pages
 - [ ] Every new/updated page has a `summary:` frontmatter field (1–2 sentences, ≤200 chars)
 - [ ] `relationships:` block is present on pages where source text made typed connections clear; all entries use an allowed type from `llm-wiki/SKILL.md`
 - [ ] If `QMD_WIKI_COLLECTION` is set and the QMD CLI is available, `qmd update` has run after writing pages
@@ -565,3 +612,5 @@ After ingesting, verify:
 ## Reference
 
 Read `references/ingest-prompts.md` for the LLM prompt templates used during extraction.
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

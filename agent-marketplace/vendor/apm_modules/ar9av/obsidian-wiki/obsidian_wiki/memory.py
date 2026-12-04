@@ -29,9 +29,12 @@ Four artifacts, three of them generated and one hybrid:
 from __future__ import annotations
 
 import os
+import hashlib
+import json
+from contextlib import contextmanager
 import re
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from pathlib import Path, PurePosixPath
 from typing import Iterable, Optional, Sequence
 
@@ -129,6 +132,7 @@ def today(tz: Optional[tzinfo] = None) -> str:
     return clock.today(tz)
 
 
+@contextmanager
 def memory_lock(vault: Path, *, timeout: float = 10.0):
     """Serialise writes to the prose memory files.
 
@@ -137,23 +141,16 @@ def memory_lock(vault: Path, *, timeout: float = 10.0):
     single logical update, and interleaving another writer between them is what
     produced inconsistent snapshots before.
     """
-    return advisory_lock(Path(vault) / MEMORY_LOCK_NAME, timeout=timeout)
+    from .memory_transaction import recover
+    with advisory_lock(Path(vault) / MEMORY_LOCK_NAME, timeout=timeout):
+        recover(Path(vault))
+        yield
 
 
 def atomic_write(path: Path, text: str) -> None:
     """Replace *path* with *text* via a temp file and ``os.replace``."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)  # atomic on POSIX and Windows
-    except BaseException:
-        try:
-            tmp.unlink()
-        except FileNotFoundError:
-            pass
-        raise
+    from .memory_transaction import atomic_bytes
+    atomic_bytes(Path(path), text.encode("utf-8"))
 
 
 def _require_vault(vault: Path) -> Path:
@@ -487,10 +484,41 @@ def _heading_for(category: str) -> str:
 # --------------------------------------------------------------------------
 
 
+#: Characters a ``[[wikilink]]`` target cannot carry: ``]`` ends the link, ``#``
+#: starts a heading anchor and ``|`` starts an alias. A page whose name holds one
+#: of them is unlinkable in that form.
+_WIKILINK_UNSAFE = frozenset("]#|")
+
+
+def _wikilink_target_is_valid(node: str) -> bool:
+    return not (_WIKILINK_UNSAFE & set(node))
+
+
+def _markdown_link_text(title: str) -> str:
+    """Escape ``]`` so a title cannot close the link text early."""
+    return title.replace("]", r"\]")
+
+
+def _markdown_link_target(path: str) -> str:
+    """A link destination for ``path`` that CommonMark (and Obsidian) reads whole.
+
+    A bare destination ends at the first unbalanced ``)`` and cannot hold a
+    space, so such paths go in ``<...>``. Plain paths stay bare, so existing
+    indexes don't churn.
+    """
+    escaped = path.replace("\\", "\\\\")
+    if not any(c in path for c in " ()<>"):
+        return escaped
+    return "<" + escaped.replace("<", r"\<").replace(">", r"\>") + ">"
+
+
 def _index_entry(page: PageInfo, link_format: str, *, hub_pages: Optional[int] = None) -> str:
     node = page.path[:-3] if page.path.endswith(".md") else page.path
-    if link_format == "markdown":
-        link = f"[{page.title}]({page.path})"
+    if link_format == "markdown" or not _wikilink_target_is_valid(node):
+        # A name a wikilink cannot express falls back to the markdown form so
+        # ``rebuild_index`` can read its own output back (and hand the entry to
+        # Obsidian in a form it can resolve).
+        link = f"[{_markdown_link_text(page.title)}]({_markdown_link_target(page.path)})"
     elif hub_pages is not None:
         # A hub's node ends in `/index`, which Obsidian would display as
         # "index"; the alias shows the folder's own title instead.
@@ -664,6 +692,9 @@ def rebuild_index(
     of page by page (see ``collapse_folder_hubs``).
     """
     vault = _require_vault(vault)
+    if write and lock:
+        with memory_lock(vault):
+            return rebuild_index(vault, link_format=link_format, write=True, lock=False, force=force)
     index = vault / "index.md"
     if write and not force and not (is_adopted(vault) or is_generated(index)):
         raise MemoryError_(
@@ -703,9 +734,16 @@ def rebuild_index(
                     if match and archive_wikilink_relpath(vault, match.group(1)) is None:
                         listed.add(match.group(1).strip())
                     continue
-                md = re.match(r"^-\s*\[[^\]]*\]\(([^)]+)\)", line.strip())
+                # Link text may carry an escaped ``]`` (see _index_entry); the
+                # target is ``<path>`` or a bare path (see _markdown_link_target),
+                # either of which may carry backslash escapes.
+                md = re.match(
+                    r"^-\s*\[(?:\\.|[^\]])*\]\((?:<((?:\\.|[^>\\\n])*)>|((?:\\.|[^)\\])+))\)",
+                    line.strip(),
+                )
                 if md:
-                    listed.add(md.group(1)[:-3] if md.group(1).endswith(".md") else md.group(1))
+                    target = re.sub(r"\\(.)", r"\1", md.group(1) if md.group(1) is not None else md.group(2))
+                    listed.add(target[:-3] if target.endswith(".md") else target)
 
     entries, hub_counts = (
         collapse_folder_hubs(vault, pages) if folder_hubs_enabled(existing) else (pages, {})
@@ -743,6 +781,10 @@ class Fact:
     confidence: float
     source: str
     updated: str
+    until: str = ""  # YYYY-MM-DD after which the fact no longer holds; empty = durable
+
+    def is_expired(self, on: Optional[str] = None) -> bool:
+        return bool(self.until) and self.until < (on or today())
 
 
 def _cell(text: str) -> str:
@@ -753,8 +795,12 @@ def _uncell(text: str) -> str:
     return text.replace(r"\|", "|").strip()
 
 
-def _parse_table(text: str, columns: int) -> list:
-    """Rows of the first markdown table in *text*, header and rule dropped."""
+def _parse_table(text: str, columns: int, optional: int = 0) -> list:
+    """Rows of the first markdown table in *text*, header and rule dropped.
+
+    *optional* trailing columns may be missing (a table written before they
+    existed); they come back as empty strings.
+    """
     rows = []
     for line in text.splitlines():
         stripped = line.strip()
@@ -765,7 +811,8 @@ def _parse_table(text: str, columns: int) -> list:
             continue
         if all(set(cell) <= {"-", ":", " "} and cell for cell in cells):
             continue  # the |---|---| rule
-        rows.append(cells[:columns])
+        cells += [""] * optional
+        rows.append(cells[: columns + optional])
     return rows[1:] if rows else []  # drop the header row
 
 
@@ -783,10 +830,11 @@ generated_by: obsidian-wiki memory profile
 
 *Durable facts about the vault owner, injected into an agent's context at session
 start. Written by `obsidian-wiki memory profile set`; safe to edit by hand — the
-table round-trips. Confidence is the writer's own calibration, not a measurement.*
+table round-trips. Confidence is the writer's own calibration, not a measurement.
+A fact with an Until date drops out of the session recap once that date passes.*
 
-| Fact | Value | Confidence | Source | Updated |
-|---|---|---|---|---|
+| Fact | Value | Confidence | Source | Updated | Until |
+|---|---|---|---|---|---|
 """
 
 
@@ -795,15 +843,15 @@ def load_profile(vault: Path, scope: str = "") -> list:
     if not path.is_file():
         return []
     facts = []
-    for row in _parse_table(path.read_text(encoding="utf-8"), 5):
-        key, value, confidence, source, updated = row
+    for row in _parse_table(path.read_text(encoding="utf-8"), 5, optional=1):
+        key, value, confidence, source, updated, until = row
         if not key:
             continue
         try:
             score = float(confidence)
         except ValueError:
             score = 0.5
-        facts.append(Fact(key, value, score, source, updated))
+        facts.append(Fact(key, value, score, source, updated, until))
     return facts
 
 
@@ -812,7 +860,7 @@ def render_profile(
 ) -> str:
     header = _PROFILE_HEADER.format(created=created or today(tz), updated=updated or today(tz))
     rows = "\n".join(
-        f"| {_cell(f.key)} | {_cell(f.value)} | {f.confidence:.2f} | {_cell(f.source)} | {_cell(f.updated)} |"
+        f"| {_cell(f.key)} | {_cell(f.value)} | {f.confidence:.2f} | {_cell(f.source)} | {_cell(f.updated)} | {_cell(f.until)} |"
         for f in sorted(facts, key=lambda f: f.key.casefold())
     )
     return header + (rows + "\n" if rows else "")
@@ -825,18 +873,30 @@ def set_fact(
     *,
     confidence: float = 0.6,
     source: str = "conversation",
+    until: str = "",
     scope: str = "",
     lock: bool = True,
 ) -> Fact:
-    """Add or replace one durable fact about the owner."""
+    """Add or replace one fact about the owner.
+
+    *until* (YYYY-MM-DD) marks a time-bound fact — "exams this weekend" — so it
+    stops being injected once it is over instead of lingering until a human
+    notices. The row stays in the table; `forget` removes it.
+    """
     vault = _require_vault(vault)
     key = key.strip()
     if not key:
         raise MemoryError_("bad_key", "fact key must not be empty")
     if not 0.0 <= confidence <= 1.0:
         raise MemoryError_("bad_confidence", f"confidence must be in [0.0, 1.0]: {confidence}")
+    until = until.strip()
+    if until:
+        try:
+            until = date.fromisoformat(until).isoformat()
+        except ValueError:
+            raise MemoryError_("bad_until", f"until must be YYYY-MM-DD: {until}") from None
     tz = clock.wiki_timezone(vault)
-    fact = Fact(key, value.strip(), confidence, source.strip(), today(tz))
+    fact = Fact(key, value.strip(), confidence, source.strip(), today(tz), until)
 
     def _write() -> None:
         facts = [f for f in load_profile(vault, scope) if f.key.casefold() != key.casefold()]
@@ -1111,7 +1171,7 @@ def _recent_activity_lines(vault: Path, limit: int) -> list:
 
 def _contradiction_lines(pages: Sequence, limit: int, link_format: str) -> list:
     def _link(node: str) -> str:
-        return f"[{node}]({node}.md)" if link_format == "markdown" else f"[[{node}]]"
+        return f"[{_markdown_link_text(node)}]({_markdown_link_target(node + '.md')})" if link_format == "markdown" else f"[[{node}]]"
 
     lines = []
     for page in sorted(pages, key=lambda p: p.updated, reverse=True):
@@ -1126,10 +1186,47 @@ def _contradiction_lines(pages: Sequence, limit: int, link_format: str) -> list:
     return lines[:limit]
 
 
+def _takeaways_revision(text: str) -> str:
+    return hashlib.sha256(_section_body(text, "Key Takeaways").encode("utf-8")).hexdigest()
+
+
+def takeaways_revision(vault: Path) -> str:
+    """Canonical section SHA-256; consumers obtain it from memory status JSON."""
+    path = Path(vault) / "hot.md"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    return _takeaways_revision(text)
+
+
+_THREAD_TEXT_LIMIT = 110
+
+
+def _shorten_thread_text(text: str, limit: int = _THREAD_TEXT_LIMIT) -> str:
+    """Shorten thread text for hot.md without leaving a half-open ``[[wikilink]]``.
+
+    A cut inside ``[[...]]`` would leave an unclosed link that swallows the lines
+    after it, so the cut backs up to just before that link. When the link is the
+    whole head of the text (nothing would be left), keep it intact instead.
+    """
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    open_at = cut.rfind("[[")
+    if open_at > cut.rfind("]]"):
+        head = cut[:open_at].rstrip()
+        if head:
+            cut = head
+        else:
+            close_at = text.find("]]", open_at)
+            return text[: close_at + 2] + "..." if close_at != -1 else text[:open_at].rstrip() + "..."
+    return cut.rstrip() + "..."
+
+
 def build_hot(
     vault: Path,
     *,
     takeaways: Optional[str] = None,
+    expected_takeaways_sha256: Optional[str] = None,
+    pending_log_line: Optional[str] = None,
     link_format: str = "wikilink",
     max_words: Optional[int] = None,
     activity_limit: int = DEFAULT_RECENT_ACTIVITY,
@@ -1140,27 +1237,41 @@ def build_hot(
 
     Word-capped for real. When the render is over budget, sections are dropped
     in increasing order of value: activity lines first, then contradictions,
-    then threads, and ``Key Takeaways`` is truncated last because it is the only
-    part a model wrote on purpose.
+    then threads. Durable takeaways are never truncated; overflow raises.
     """
     vault = _require_vault(vault)
     cap = max_words or hot_max_words()
     hot = vault / "hot.md"
     existing = hot.read_text(encoding="utf-8") if hot.is_file() else ""
 
+    carried = _section_body(existing, "Key Takeaways")
+    expected_takeaways_sha256 = expected_takeaways_sha256 or None  # "$TAKEAWAYS_REVISION" unset = no revision
+    if expected_takeaways_sha256 is not None:
+        if takeaways is None:
+            raise MemoryError_("takeaways_revision_without_replacement", "omit revision for carry-forward sync")
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_takeaways_sha256):
+            raise MemoryError_("takeaways_revision_invalid", "expected revision must be a lowercase SHA-256")
+        if expected_takeaways_sha256 != _takeaways_revision(existing):
+            raise MemoryError_("takeaways_conflict", "Key Takeaways changed; reread memory status --json and reconcile")
+    elif takeaways is not None and carried and carried != _TAKEAWAYS_PLACEHOLDER:
+        raise MemoryError_("takeaways_revision_required",
+                           "existing Key Takeaways require --expect-takeaways-sha256 from memory status --json "
+                           "(Python API: expected_takeaways_sha256)")
     if takeaways is None:
-        carried = _section_body(existing, "Key Takeaways")
         takeaways = carried if carried else _TAKEAWAYS_PLACEHOLDER
     takeaways = takeaways.strip() or _TAKEAWAYS_PLACEHOLDER
 
     pages = scan_pages(vault)
     activity = _recent_activity_lines(vault, activity_limit)
+    if pending_log_line:
+        activity.append(summarize_log_entry(parse_log_line(pending_log_line)))
+        activity = activity[-activity_limit:] if activity_limit else []
     threads = [t for t in load_todos(vault) if t.status == "open"][:thread_limit]
     contradictions = _contradiction_lines(pages, contradiction_limit, link_format)
 
     def _render(act: list, con: list, thr: list, take: str) -> str:
         thread_lines = [
-            f"- **{t.id}** {t.text if len(t.text) <= 110 else t.text[:109].rstrip() + '...'}"
+            f"- **{t.id}** {_shorten_thread_text(t.text)}"
             + (f" — {t.origin}" if t.origin else "")
             + f" (touched {t.touched})"
             for t in thr
@@ -1182,17 +1293,17 @@ def build_hot(
     text = _render(activity, contradictions, threads, takeaways)
     trimmed = False
     while content_words(text) > cap:
-        if len(activity) > 1:
+        if activity:
             activity = activity[1:]
         elif contradictions:
             contradictions = contradictions[:-1]
-        elif len(threads) > 1:
+        elif threads:
             threads = threads[:-1]
         else:
-            words = takeaways.split()
-            if len(words) <= 20:
-                break  # the skeleton alone exceeds the cap; report it instead of looping
-            takeaways = " ".join(words[: max(20, len(words) - 25)]) + " …"
+            raise MemoryError_("takeaways_overflow",
+                               f"durable takeaways and cache structure exceed {cap} words; "
+                               "move details to a knowledge page and provide a revision-checked summary, "
+                               "or explicitly choose a larger --max-words; nothing was truncated")
         trimmed = True
         text = _render(activity, contradictions, threads, takeaways)
 
@@ -1217,7 +1328,10 @@ def rebuild_hot(
             "to review the change and take a backup first",
         )
     if lock:
-        with memory_lock(vault):
+        guard = memory_lock(vault) if write else advisory_lock(vault / MEMORY_LOCK_NAME)
+        with guard:
+            if not write and (vault / ".memory-transaction.json").exists():
+                raise MemoryError_("memory_recovery_required", "pending transaction; let an official writer recover before preview")
             result = build_hot(vault, **kwargs)
             if write:
                 atomic_write(vault / "hot.md", result.text)
@@ -1248,7 +1362,11 @@ def build_recap(
     separate file reads the model has to remember to make.
     """
     vault = _require_vault(vault)
-    facts = [f for f in load_profile(vault, scope) if f.confidence >= min_confidence]
+    on = today(clock.wiki_timezone(vault))
+    facts = [
+        f for f in load_profile(vault, scope)
+        if f.confidence >= min_confidence and not f.is_expired(on)
+    ]
     todos = [t for t in load_todos(vault, scope) if t.status == "open"]
     entries = read_log(vault, limit=5)
 
@@ -1286,6 +1404,17 @@ def build_recap(
         lines.append("")
     if not facts and not todos and not entries:
         lines.append("*No vault memory recorded yet.*")
+        lines.append("")
+    elif not facts and not todos and all(e.verb == "INIT" for e in read_log(vault)):
+        # A vault that was set up and never used: say what to do first rather
+        # than replaying its creation line every session.
+        lines.append("## Getting started")
+        lines.append("")
+        lines.append(
+            "- The vault is empty. Save something worth keeping with `/wiki-capture`, "
+            "add documents with `/wiki-ingest <path>` (or drop drafts in `_raw/`), "
+            "and ask with `/wiki-query`."
+        )
         lines.append("")
 
     text = "\n".join(lines).rstrip() + "\n"
@@ -1592,6 +1721,7 @@ def memory_status(vault: Path) -> dict:
     todos = load_todos(vault)
     return {
         "vault": str(vault),
+        "transaction_pending": (vault / ".memory-transaction.json").exists(),
         "timezone": clock.timezone_name(vault) or "UTC",
         "pages": index_drift.total,
         "index_drift": {
@@ -1607,6 +1737,8 @@ def memory_status(vault: Path) -> dict:
             "max_words": hot_max_words(),
             "over_budget": content_words(hot_text) > hot_max_words(),
             "generated": bool(hot_values.get("generated_by")),
+            "takeaways": _section_body(hot_text, "Key Takeaways"),
+            "takeaways_sha256": _takeaways_revision(hot_text),
         },
         "migrated": is_adopted(vault) or (is_generated(vault / "index.md") and is_generated(hot)),
         "profile_facts": len(load_profile(vault)),
@@ -1616,3 +1748,53 @@ def memory_status(vault: Path) -> dict:
             "closed": sum(1 for t in todos if t.status != "open"),
         },
     }
+
+
+def sync_memory(vault: Path, verb: Optional[str] = None, fields: Optional[dict] = None, *,
+                takeaways: Optional[str] = None, expected_takeaways_sha256: Optional[str] = None,
+                link_format: str = "wikilink", max_words: Optional[int] = None,
+                operation_id: Optional[str] = None, check: bool = False) -> dict:
+    """Validate under memory_lock; commit log/index/hot with rollback/recovery."""
+    from .memory_transaction import commit
+    vault = _require_vault(vault)
+    expected_takeaways_sha256 = expected_takeaways_sha256 or None
+    lock = advisory_lock(vault / MEMORY_LOCK_NAME) if check else memory_lock(vault)
+    with lock:
+        if check and (vault / ".memory-transaction.json").exists():
+            raise MemoryError_("memory_recovery_required", "pending transaction; let an official writer recover before preview")
+        fields = dict(fields or {})
+        if {"memory_operation_id", "memory_request_sha256"} & fields.keys():
+            raise MemoryError_("memory_reserved_field", "memory operation fields are reserved")
+        request_hash = hashlib.sha256(json.dumps(
+            [verb, fields, takeaways, expected_takeaways_sha256, link_format, max_words],
+            sort_keys=True).encode()).hexdigest()
+        if operation_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", operation_id) or not verb:
+                raise MemoryError_("memory_operation_invalid", "operation ID requires a verb and 1-64 safe characters")
+            for entry in read_log(vault):
+                if entry.fields.get("memory_operation_id") == operation_id:
+                    if entry.fields.get("memory_request_sha256") != request_hash:
+                        raise MemoryError_("memory_operation_conflict", "operation ID belongs to another request")
+                    return {"line": entry.raw, "index": None, "hot": None, "skipped": "", "already_applied": True}
+            fields.update(memory_operation_id=operation_id, memory_request_sha256=request_hash)
+        line = format_log_line(verb, fields, timestamp=now_stamp(vault)) if verb else ""
+        for name in ("index.md", "hot.md"):
+            if not (is_adopted(vault) or is_generated(vault / name)):
+                if takeaways is not None or expected_takeaways_sha256 is not None:
+                    raise MemoryError_("unmigrated", "run memory migrate before replacing curated takeaways")
+                if verb and not check:
+                    append_log(vault, verb, fields, lock=False)
+                return {"line": line, "index": None, "hot": None,
+                        "skipped": "unmigrated memory: run memory migrate", "already_applied": False}
+        index = rebuild_index(vault, write=False, lock=False, link_format=link_format)
+        hot = build_hot(vault, takeaways=takeaways, expected_takeaways_sha256=expected_takeaways_sha256,
+                        pending_log_line=line, link_format=link_format, max_words=max_words)
+        path = vault / "log.md"
+        old_log = path.read_text(encoding="utf-8") if path.exists() else None
+        log = old_log if old_log is not None else chr(10).join(['---', 'title: Wiki Log', '---', '', '# Wiki Log', '', ''])
+        if line:
+            log += ("" if not log or log.endswith(chr(10)) else chr(10)) + line + chr(10)
+        if not check:
+            commit(vault, {"log.md": log if line or old_log is not None else None,
+                           "index.md": index.text, "hot.md": hot.text})
+        return {"line": line, "index": index, "hot": hot, "skipped": "", "already_applied": False}

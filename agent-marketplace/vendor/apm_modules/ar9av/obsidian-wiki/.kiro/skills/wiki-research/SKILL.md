@@ -77,12 +77,12 @@ If the user asks for an example registry, offer this file at `$VAULT/references/
 
 ```yaml
 # Optional CLI backends for wiki-research. Delete rows you don't need.
-# Skill docs: .skills/wiki-research/SKILL.md — Research Backends section
+# Skill docs: skills/wiki-research/SKILL.md — Research Backends section
 backends:
   # --- free / local ---
   - name: defuddle-fetch
     binary: defuddle
-    invoke: "defuddle '{url}'"
+    invoke: "defuddle parse '{url}' --markdown"
     when_to_use: any URL — cleaner extraction than WebFetch alone
     cost_tier: free
     env_key: ""
@@ -112,7 +112,7 @@ backends:
 
 1. Decompose the topic into **3-5 distinct angles** (e.g., for "vector databases": what they are, when to use them, leading implementations, trade-offs, production gotchas)
 2. For each angle, run **2-3 `WebSearch` queries** using varied phrasing
-3. For the top 2-3 results per angle, use `WebFetch` (or `defuddle <url>` if available — cleaner extraction) to get content. For each URL, also invoke any *active backends* whose `when_to_use` matches (e.g., a YouTube URL triggers `yt-dlp-transcript`); fold their output into extraction alongside `WebFetch` results, citing the source URL the backend returns.
+3. For the top 2-3 results per angle, use `WebFetch` (or `defuddle parse <url> --markdown` if available — cleaner extraction) to get content. For each URL, also invoke any *active backends* whose `when_to_use` matches (e.g., a YouTube URL triggers `yt-dlp-transcript`); fold their output into extraction alongside `WebFetch` results, citing the source URL the backend returns.
 4. From each fetched page, extract:
    - **Key claims** — what the source explicitly states
    - **Concepts** — ideas, terms, frameworks introduced
@@ -264,16 +264,16 @@ One locked call updates the index, the log, and the hot cache:
 
 ```bash
 obsidian-wiki memory sync WIKI_RESEARCH \
-  topic="<topic>" rounds=<N> sources_fetched=<N> \
-  pages_created=<M> backends_used="<name,...|none>" \
-  --takeaways "<the research topic and its core finding, in one line>"
+  topic='<topic>' rounds='<N>' sources_fetched='<N>' \
+  pages_created='<M>' backends_used='<name,...|none>' \
+  --takeaways '<the research topic and its core finding, in one line>' --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
-Do **not** list every page you created in a log field — `memory sync` reconciles the index from disk, and a huge field only crowds the hot cache. If the research is ongoing, record it: `obsidian-wiki memory todo add "<open question>" --origin synthesis/<page>.md`.
+Do **not** list every page you created in a log field — `memory sync` reconciles the index from disk, and a huge field only crowds the hot cache. If the research is ongoing, record it: `obsidian-wiki memory todo add '<open question>' --origin synthesis/<page>.md`.
 
 Never hand-edit `index.md`, `log.md`, or `hot.md` — the command takes the lock that keeps a parallel writer from dropping your update.
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ## Quality Checklist
 
@@ -320,3 +320,5 @@ Record one of:
 - `QMD skipped: QMD_WIKI_COLLECTION unset`
 - `QMD skipped: qmd CLI unavailable`
 - `QMD failed: <short error summary>`
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

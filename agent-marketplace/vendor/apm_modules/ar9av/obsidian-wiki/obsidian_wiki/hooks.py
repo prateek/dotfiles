@@ -1,8 +1,11 @@
 """Install, remove, and inspect the Claude Code session hooks.
 
 Two hooks bracket a session: ``wiki-session-recap.sh`` at SessionStart injects
-the vault's memory, ``wiki-stop-capture.sh`` at Stop nudges a capture. They
-only take effect once registered in ``~/.claude/settings.json``.
+the vault's memory, ``wiki-stop-capture.sh`` at Stop nudges a capture. An
+opt-in third, ``wiki-prompt-recall.sh`` at UserPromptSubmit, adds the few notes
+relevant to each prompt. ``wiki-precompact-capture.sh`` at PreCompact asks the
+compaction summary to keep capture-worthy findings, so Stop can still save them. They only take effect once registered in
+``~/.claude/settings.json``.
 
 Until now that registration was a prose procedure in ``wiki-setup`` — locate
 the script, hand-merge JSON, don't clobber other hooks — and only the Stop hook
@@ -25,8 +28,13 @@ from typing import Optional
 #: (event, script name) — the order they run in a session.
 HOOKS = (
     ("SessionStart", "wiki-session-recap.sh"),
+    ("UserPromptSubmit", "wiki-prompt-recall.sh"),
+    ("PreCompact", "wiki-precompact-capture.sh"),
     ("Stop", "wiki-stop-capture.sh"),
 )
+#: Installed only when asked for by name (``--only``). Per-prompt recall adds
+#: context to every turn, so it is the user's call, not a default.
+OPT_IN = frozenset({"UserPromptSubmit"})
 
 
 def _pkg_dir() -> Path:
@@ -203,7 +211,7 @@ def install(home: Optional[Path] = None, *, only: Optional[str] = None) -> dict:
     added, skipped, missing = [], [], []
 
     for event, name in HOOKS:
-        if only and event != only:
+        if (only and event != only) or (not only and event in OPT_IN):
             continue
         script = hook_script(name)
         if script is None:
@@ -264,7 +272,7 @@ def reachability() -> dict:
     # Look where the registered command will look: the installing
     # interpreter's bin directory first, then the ambient PATH.
     bin_dir = _bin_dir()
-    search = f"{bin_dir}:{os.environ.get('PATH', '')}" if bin_dir else os.environ.get("PATH", "")
+    search = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}" if bin_dir else os.environ.get("PATH", "")
     on_path = shutil.which("obsidian-wiki", path=search)
     python3 = shutil.which("python3", path=search)
     importable = False

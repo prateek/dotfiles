@@ -32,16 +32,16 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  
  ## What acpx is
  
-@@ -101,7 +125,7 @@
- - `kilocode` -> `npx -y @kilocode/cli acp`
+@@ -104,7 +128,7 @@
+ - `kilocode` -> `npx -y --package=@kilocode/cli -- kilo acp`
  - `kimi` -> `kimi acp`
  - `kiro` -> `kiro-cli-chat acp`
 -- `mcode` -> `mcode acp` (install/authenticate MCode first; prefer `exec` for one-shot work, and require advertised ACP reload support for cross-invocation continuity)
 +- `mcode` -> `mcode acp` (install/authenticate MCode first; require advertised ACP reload support for persistent cross-invocation continuity)
- - `mux` -> `mux acp` via an ACPX-owned npm range
- - `opencode` -> `npx -y opencode-ai acp`
- - `pool` -> `pool acp`
-@@ -142,24 +166,21 @@
+ - `mux` -> `npx -y --package=mux -- mux acp` via an ACPX-owned npm range
+ - `octomind` -> `octomind acp developer:general` (install Octomind and sign in with `octomind login` or provider keys first; see the [Octomind guide](https://github.com/openclaw/acpx/blob/main/agents/Octomind.md))
+ - `opencode` -> `npx -y --package=opencode-ai -- opencode acp`
+@@ -147,24 +171,21 @@
  
  ### Prompt (default, persistent session)
  
@@ -76,7 +76,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  - Is queue-aware when another prompt is already running for the same session
  - On interrupt during an active turn, sends ACP `session/cancel` before force-kill fallback
  
-@@ -169,45 +190,22 @@
+@@ -174,45 +195,22 @@
  - `--no-wait`: enqueue and return immediately when session is already busy
  - `-f, --file <path>`: read prompt text from file (`-` means stdin)
  
@@ -135,7 +135,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  ```
  
  Behavior:
-@@ -229,6 +227,8 @@
+@@ -234,6 +232,8 @@
  ### Sessions
  
  Use `acpx --format json pi sessions watch -s reviewer` to observe another client's work. Resume with `--cursor` using the last event's opaque cursor. Watchers do not cancel turns when stopped; use `turn_result` for the settled outcome, and treat owner-loss errors as unknown outcomes rather than retry instructions. See [Watching sessions](https://github.com/openclaw/acpx/blob/main/docs/session-watch.md).
@@ -144,7 +144,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  
  ```bash
  acpx sessions
-@@ -273,7 +273,7 @@
+@@ -278,7 +278,7 @@
  - `new` creates a fresh session for the current `(agentCommand, cwd, optional name)` scope
  - `new --name <name>` targets a named session scope
  - when `new` replaces an existing open session in that scope, the old one is soft-closed
@@ -153,7 +153,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  - `close` targets current cwd default session
  - `close <name>` targets current cwd named session
  - `show [name]` prints stored metadata for that scoped session
-@@ -328,13 +328,13 @@
+@@ -333,13 +333,13 @@
  ```bash
  # Create a named session with a replacement system prompt.
  acpx --system-prompt "You are a code reviewer who challenges every implicit assumption." \
@@ -171,7 +171,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  ```
  
  Run the creation command once, then select the session with `-s` for later prompts. Running `sessions new` again in the same scope closes the prior local record and creates a fresh session.
-@@ -405,7 +405,8 @@
+@@ -435,7 +435,8 @@
  The `devin` shortcut runs the installed Devin CLI. Authenticate with Devin before starting sessions:
  
  ```bash
@@ -181,7 +181,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  ```
  
  `acpx --model <id> devin` uses the advertised ACP model config option. Raw `--agent` overrides remain available for launch flags. Devin launches retain their scoped Windsurf-compatible identity; see [`agents/Devin.md`](https://github.com/openclaw/acpx/blob/main/agents/Devin.md) for detection, version overrides, capabilities, and extension handling.
-@@ -430,8 +431,8 @@
+@@ -460,8 +461,8 @@
  Resume behavior:
  
  - Prompt mode attempts to reconnect to saved session.
@@ -192,7 +192,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  - dead saved PIDs are detected and reconnected on the next prompt.
  - each completed prompt stores lightweight turn history previews in the session record.
  
-@@ -468,7 +469,8 @@
+@@ -500,7 +501,8 @@
  Example automation:
  
  ```bash
@@ -202,7 +202,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
    | jq -r 'select(.method=="session/update") | .params.update
             | select(.sessionUpdate=="tool_call" or .sessionUpdate=="tool_call_update")
             | [(.status // "-"), (.title // "-")] | @tsv'
-@@ -616,55 +618,62 @@
+@@ -652,55 +654,62 @@
  Persistent repo assistant:
  
  ```bash
@@ -288,7 +288,7 @@ diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
  ```
  
  Periodic cleanup:
-@@ -683,6 +692,7 @@
+@@ -719,6 +728,7 @@
  Repo-scoped review with permissive mode:
  
  ```bash

@@ -35,8 +35,6 @@ from typing import Any
 # ---------------------------------------------------------------------------
 
 _FRONT_RE = re.compile(r"^---\n(.*?)\n---", re.DOTALL)
-_TAGS_RE = re.compile(r"^tags:\s*\[([^\]]+)\]", re.MULTILINE)
-_TAGS_LIST_RE = re.compile(r"^tags:\s*\n((?:\s+-\s+\S+\n)+)", re.MULTILINE)
 _CATEGORY_RE = re.compile(r"^category:\s*(\w+)", re.MULTILINE)
 _TIER_RE = re.compile(r"^tier:\s*(\w+)", re.MULTILINE)
 _WIKILINK_RE = re.compile(r"\[\[([^\]|#]+?)(?:[|#][^\]]*?)?\]\]")
@@ -46,11 +44,13 @@ _MD_LINK_RE = re.compile(
     r"\[.*?\]\((?![A-Za-z][A-Za-z0-9+.-]*:)([^)#\s]+\.md)(?:[#\s][^)]*)?\)"
 )
 
+from obsidian_wiki import clock  # noqa: E402
 from obsidian_wiki.graph_analysis import (  # noqa: E402
     SKIP_DIRS,
     SKIP_ROOT_FILES,
     _node_for,
     _slug,
+    frontmatter_tags,
     iter_pages,
     shortest_path,
 )
@@ -125,18 +125,11 @@ def build_index(vault: Path) -> dict[str, dict]:
 
         title = _extract_scalar(front, "title")
 
-        tags: list[str] = []
-        m = _TAGS_RE.search(front)
-        if m:
-            tags = [t.strip().strip("'\"") for t in m.group(1).split(",")]
-        else:
-            m2 = _TAGS_LIST_RE.search(front)
-            if m2:
-                tags = [ln.strip().lstrip("- ") for ln in m2.group(1).splitlines() if ln.strip()]
+        tags = frontmatter_tags(front)
 
         summary = _extract_scalar(front, "summary")
 
-        category = str(page.relative_to(vault).parent)
+        category = page.relative_to(vault).parent.as_posix()
         m = _CATEGORY_RE.search(front)
         if m:
             category = m.group(1).strip()
@@ -152,7 +145,7 @@ def build_index(vault: Path) -> dict[str, dict]:
             "summary": summary,
             "category": category,
             "tier": tier,
-            "path": str(page.relative_to(vault)),
+            "path": page.relative_to(vault).as_posix(),
             # Event-time validity (see obsidian_wiki.temporal). Absent on every
             # page that doesn't opt in, which `is_current` reads as "current".
             "valid_from": _extract_scalar(front, "valid_from"),
@@ -602,10 +595,13 @@ def query(
     max_should_read: int = 3,
     as_of: Any = None,
     include_historical: bool = False,
+    path_prefix: str = "",
 ) -> dict[str, Any]:
     index = build_index(vault)
+    prefix = path_prefix.strip().strip("/")
     if not index:
         return {
+            "scope": {"path_prefix": prefix or None, "searched": 0, "indexed": 0},
             "answer_type": "direct",
             "candidates": [],
             "path": [],
@@ -622,19 +618,36 @@ def query(
         }
 
     answer_type, terms = classify_query(question)
+    # Hubs, bridges, impact and path questions walk the whole graph, so with a folder
+    # scope they would hand back pages from outside it. Scoped queries are ranked search only.
+    if prefix and answer_type != "direct":
+        answer_type = "direct"
 
     # Event-time filter. Pages whose claims no longer hold drop out of
     # retrieval but stay in the graph, so nothing is lost and `--as-of` can
     # bring them back. `parse_date` raises on a malformed `as_of`, which is
     # the caller's typo and should not be swallowed.
+    # Default "today" follows the vault calendar, while the reported `as_of`
+    # stays null unless the caller supplied a date.
     as_of_date = parse_date(as_of) if isinstance(as_of, str) else as_of
-    retrievable = index if include_historical else current_pages(index, as_of_date)
+    when = as_of_date
+    if when is None and not include_historical:
+        try:
+            tz = clock.wiki_timezone(vault)
+        except clock.TimezoneError:
+            tz = None  # a typo'd `timezone:` is lint's to report; retrieval keeps answering on UTC
+        when = parse_date(clock.today(tz))
+    current = index if include_historical else current_pages(index, when)
+    # The temporal counts describe the whole vault; the folder scope narrows only what is ranked.
     temporal = {
         "as_of": as_of_date.isoformat() if as_of_date else None,
         "include_historical": include_historical,
-        "retrievable": len(retrievable),
-        "excluded_historical": len(index) - len(retrievable),
+        "retrievable": len(current),
+        "excluded_historical": len(index) - len(current),
     }
+    retrievable = current
+    if prefix:  # a folder, matched on a path boundary so `projects/a` never matches `projects/ab`
+        retrievable = {s: e for s, e in current.items() if e["path"] == prefix or e["path"].startswith(prefix + "/")}
 
     # God nodes relevant to the query. Degree comes from the whole graph (a
     # hub is a hub regardless of what is current), the emitted list does not.
@@ -697,6 +710,8 @@ def query(
         should_read = should_read[:max_should_read + 2]
 
     return {
+        # What this answer searched, so an agent can tell "nothing there" from "looked in the wrong place".
+        "scope": {"path_prefix": prefix or None, "searched": len(retrievable), "indexed": len(index)},
         "answer_type": answer_type,
         "candidates": [
             {

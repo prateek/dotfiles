@@ -176,6 +176,8 @@ Do not create one wiki page per session.
 
 ## Step 4: Distill into Wiki Pages
 
+**Dates:** follow `wiki-ingest`'s event-time rules. Resolve relative dates ("yesterday", "last week") against the session/message timestamp, never today, and when a newer session contradicts an existing page, invalidate the old claim (`## History` or `valid_until` + `superseded_by`) rather than overwriting it.
+
 Route extracted knowledge using existing wiki conventions:
 
 - Project-specific architecture/process → `projects/<name>/...`
@@ -257,15 +259,15 @@ Update `index.md`, `log.md`, and `hot.md` with one locked call:
 
 ```bash
 obsidian-wiki memory sync PI_HISTORY_INGEST \
-  sessions=<sessions> pages_updated=<pages_updated> \
-  pages_created=<pages_created> mode=<mode> \
-  --takeaways "Ingested 12 Pi sessions across 3 projects; surfaced patterns in CLI tooling and API design."
+  sessions='<sessions>' pages_updated='<pages_updated>' \
+  pages_created='<pages_created>' mode='<mode>' \
+  --takeaways "Ingested 12 Pi sessions across 3 projects; surfaced patterns in CLI tooling and API design." --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 Never hand-edit `index.md`, `log.md`, or `hot.md` — the command takes the lock that keeps a parallel writer from dropping your update. `--takeaways` is the one-line conceptual summary that used to go in Recent Activity;
 omit it to leave the previous takeaways untouched.
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ## Privacy and Compliance
 
@@ -312,3 +314,5 @@ Record one of:
 - `QMD skipped: QMD_WIKI_COLLECTION unset`
 - `QMD skipped: qmd CLI unavailable`
 - `QMD failed: <short error summary>`
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

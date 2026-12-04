@@ -7,6 +7,8 @@ relative to it unless they start with evals/, skills/ or .claude-plugin/.
 Checks:
 - SKILL.md frontmatter: name format and length, description length,
   and that every references/ path it mentions exists.
+- SKILL.md's inline near-conclusive artefact examples each appear in
+  references/ai-writing-patterns.md, so the two lists cannot drift apart.
 - Each fixture in evals/fixtures/ has an input.md and a checks.json with a
   brief, at least one check, valid JSON, and compiling regexes, plus a
   known-good output in evals/examples/<fixture>.md (and no stray examples).
@@ -86,9 +88,12 @@ def parse_simple_frontmatter(block):
     Handles `key: value` with surrounding quotes stripped, and folded
     `>` / `|` blocks whose indented continuation lines are joined with a
     space (`>`) or newline (`|`). Other nested structures are out of scope;
-    plain indented continuations are joined with a space.
+    plain indented continuations are joined with a space. Quotes come off a
+    plain value after its continuation lines are joined, so a quoted value
+    that wraps loses both quotes.
     """
     data = {}
+    plain = set()
     current_key = None
     folded = None
     for raw_line in block.split("\n"):
@@ -113,10 +118,14 @@ def parse_simple_frontmatter(block):
         key, val = match.group(1), match.group(2).strip()
         current_key = key
         if val in (">", "|", ">-", "|-", ">+", "|+"):
+            plain.discard(key)
             data[key] = ""
             folded = val[0]
             continue
-        data[key] = _strip_quotes(val)
+        data[key] = val
+        plain.add(key)
+    for key in plain:
+        data[key] = _strip_quotes(data[key])
     return data
 
 
@@ -166,6 +175,33 @@ def check_frontmatter():
               f"{SKILL_MD}: mentions {ref} but it does not exist")
 
     return name
+
+
+ARTEFACTS_REF = "references/ai-writing-patterns.md"
+ARTEFACTS_MARKER = "Near-conclusive artefacts go on sight"
+
+
+def check_inline_artefacts():
+    """Every example in SKILL.md's inline artefact list is in the reference.
+
+    The progressive arm often reads SKILL.md alone, so the inline list is the
+    rule the model applies there. Each backticked or double-quoted example
+    in that bullet must still appear in the full list it summarises.
+    """
+    try:
+        skill = (skill_root() / "SKILL.md").read_text(encoding="utf-8-sig")
+        ref = (skill_root() / ARTEFACTS_REF).read_text(encoding="utf-8")
+    except OSError:
+        return  # check_frontmatter reports a missing SKILL.md or reference
+    lines = [ln for ln in skill.splitlines() if ARTEFACTS_MARKER in ln]
+    for line in lines:
+        examples = re.findall(r"`([^`]+)`", line) + re.findall(r'"([^"]+)"', line)
+        for example in examples:
+            if example.startswith("references/"):
+                continue
+            check(example in ref,
+                  f"{SKILL_MD}: inline artefact example {example!r} is not in "
+                  f"{ARTEFACTS_REF}")
 
 
 def _is_number(value):
@@ -611,6 +647,7 @@ def check_layout():
 
 def main():
     skill_name = check_frontmatter()
+    check_inline_artefacts()
     check_fixtures()
     check_splits()
     check_triggers()

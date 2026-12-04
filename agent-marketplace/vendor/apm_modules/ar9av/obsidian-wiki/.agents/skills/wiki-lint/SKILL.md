@@ -95,6 +95,10 @@ Pages whose `updated` timestamp is old relative to their sources.
 - Compare page `updated` timestamps to source file modification times
 - Flag pages where sources have been modified after the page was last updated
 
+**Uncovered sources.** `obsidian-wiki lint` reports `uncovered_sources`: `.manifest.json` entries whose `pages_produced`/`pages_created`/`pages_updated` list is empty (`no_pages`) or names only pages that no longer exist (`pages_missing`). Each one is a source the vault says it ingested but no page now carries. A warning. For each, re-ingest the source, or point the manifest entry at the page that absorbed it (after a rename or `wiki-dedup` merge). Never delete the entry to silence the finding.
+
+**Undated claims (line-level).** `obsidian-wiki lint` reports `undated_claims`: lines stating a count or amount that goes stale (stars, users, customers, downloads, deals, MRR/ARR) with no date on the line. Lines under a dated heading, pages in `journal/` or named `YYYY-MM-…`, code, and blockquotes are exempt. A warning, never a failure. For each one, either re-check the number and stamp it `(as of YYYY-MM-DD)`, replace it with a link to where the live number lives, or move it under a dated heading as history.
+
 ### 5. Contradictions
 
 Claims that conflict across pages.
@@ -103,6 +107,7 @@ Claims that conflict across pages.
 - This requires reading related pages and comparing claims
 - Focus on pages that share tags or are heavily cross-referenced
 - Look for phrases like "however", "in contrast", "despite" that may signal existing acknowledged contradictions vs. unacknowledged ones
+- **Optional decision layer.** If the user enabled it, `obsidian-wiki decide contradictions --vault "$OBSIDIAN_VAULT_PATH" --decide` pairs sections that mention the same entity and ranks them. Read `to_read` in `priority` order. You decide what counts as a contradiction, because the screen only orders your reading. See `wiki-decisions`.
 
 **How to fix:**
 - Add an "Open Questions" section noting the contradiction
@@ -253,6 +258,7 @@ Interpret results as follows:
 - `reviewed` — current material fingerprint and stored score both match the approved review; do **not** recompute from source strings.
 - `stale` — body, summary, sources, provenance, tags, or relationships changed; perform a new manual lineage + claim-coverage review.
 - `unreviewed` — page has no approved ledger entry; manual review is required.
+- `ignored_entries` — how many reviewed pages are now excluded by `.okignore`. A count only, so the pages stay unnamed. Any `trust-record` clears them.
 - `score_mismatches` — material content still matches, but stored `base_confidence` differs from the approved value; fail the lint.
 - `errors` — malformed/missing ledger data; fail the lint.
 
@@ -407,6 +413,19 @@ Identify high-value synthesis opportunities the wiki is missing — concept pair
 **How to fix:**
 - Run `/wiki-synthesize` to automatically discover and fill the top gaps
 
+### 15. Oversized Pages
+
+Obsidian's renderer runs out of memory opening a Markdown file of roughly 1–2 MB, and the window goes blank. It loads every non-hidden `.md` in the vault, so one oversized file can break the whole vault, not just its own page.
+
+**How to check:**
+- `obsidian-wiki lint` reports `oversized_pages`: every `.md` over 1,000,000 bytes, with its size. `_raw/` drafts and `_raw/_archived/` snapshots are included, because Obsidian loads them too. Dot-folders are skipped, because Obsidian ignores them. This is a warning, not a failure.
+- `obsidian-wiki lint` reports `broken_heading_anchors`: a `[[page#Heading]]`, `[[page#^block-id]]` or same-page `[[#Heading]]` link whose target page exists but whose heading or block id does not, with the page, target and anchor. Obsidian opens such a link at the top of the page without complaint. Repair by pointing the link at the heading's current text (open the target page and compare), or drop the `#anchor` if the section is gone. Never edit the target page's headings just to satisfy a link. This is a warning, not a failure.
+
+**How to fix (ask first, as for every write):**
+- **Knowledge page:** split it by subtopic, usually along its `##` sections. Each part becomes its own page in the right category (`concepts/`, `entities/`, `skills/`, `references/`), with its own `title`, `summary`, and `tags`. Each part should answer one question on its own. Copy the original `sources:` and `snapshots:` onto every part. Keep the original path as a short hub page that links to the parts, so existing links still resolve. Then run `memory sync` so `index.md` lists the new pages. A page this large is usually a raw conversion pasted in whole. Distil it; don't just cut the text into pieces.
+- **`_raw/` draft:** split it into several drafts before the next ingest.
+- **`_raw/_archived/` snapshot:** don't edit it, because pages cite it as provenance. Tell the owner, and let them decide whether to keep it outside the vault.
+
 ## Output Format
 
 Report findings as a structured list:
@@ -425,6 +444,7 @@ Report findings as a structured list:
 
 ### Stale Content (N found)
 - `references/paper-x.md` — source modified 2024-03-10, page last updated 2024-01-05
+- `projects/foo.md:28` — undated claim: "GitHub: 6★" (stamp it, link it, or date the heading)
 
 ### Contradictions (N found)
 - `concepts/scaling.md` claims "X" but `synthesis/efficiency.md` claims "not X"
@@ -462,6 +482,10 @@ Pages in misc/ that have ≥ 3 connections to a single project and are ready to 
 - `concepts/foo.md` — relationships[1]: type "contradication" is not an allowed type
 - `concepts/bar.md` — relationships[0]: target "[[skills/nonexistent]]" resolves to no page
 
+### Oversized Pages (N found)
+- `references/report.md` — 2.1 MB; Obsidian can't open it. Split into focused pages
+- `_raw/_archived/report.md` — 1.4 MB snapshot; ask the owner before moving it
+
 ### Synthesis Gaps (N found)
 Concept pairs that co-occur frequently but have no synthesis page:
 
@@ -475,7 +499,7 @@ Concept pairs that co-occur frequently but have no synthesis page:
 
 Append to `log.md`:
 ```
-- [TIMESTAMP] LINT issues_found=N orphans=X broken_links=Y stale=Z contradictions=W prov_issues=P missing_summary=S fragmented_clusters=F visibility_issues=V promotion_candidates=C synthesis_gaps=G relationship_issues=R
+- [TIMESTAMP] LINT issues_found=N orphans=X broken_links=Y stale=Z contradictions=W prov_issues=P missing_summary=S fragmented_clusters=F visibility_issues=V promotion_candidates=C synthesis_gaps=G relationship_issues=R oversized=O
 ```
 
 Offer to fix issues automatically or let the user decide which to address.

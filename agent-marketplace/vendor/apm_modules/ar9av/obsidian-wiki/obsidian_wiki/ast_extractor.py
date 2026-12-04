@@ -119,6 +119,8 @@ class LangSpec:
                               # (one name, or several comma-separated for
                               # multi-base languages like Python)
     docstring_pat: str = ""  # line immediately after def/class
+    import_block_open: str = ""  # line that opens a multi-line import list
+    import_block_pat: str = ""   # one entry inside that list (until a line starting with ")")
 
 
 LANGUAGES: list[LangSpec] = [
@@ -158,7 +160,9 @@ LANGUAGES: list[LangSpec] = [
         extensions=(".go",),
         class_pat=r"^type\s+(\w+)\s+struct",
         func_pat=r"^func\s+(?:\([^)]+\)\s+)?(\w+)\s*\(",
-        import_pats=(r'"([\w./]+)"',),
+        import_pats=(r'^import\s+(?:[\w.]+\s+)?"([^"\s]+)"',),
+        import_block_open=r"^import\s*\(",
+        import_block_pat=r'^\s*(?:[\w.]+\s+)?"([^"\s]+)"',
     ),
     LangSpec(
         name="rust",
@@ -172,7 +176,7 @@ LANGUAGES: list[LangSpec] = [
         name="java",
         extensions=(".java",),
         class_pat=r"^(?:public\s+)?(?:abstract\s+)?(?:final\s+)?class\s+(\w+)|^(?:public\s+)?interface\s+(\w+)",
-        func_pat=r"^\s*(?:public|private|protected)?\s*(?:static\s+)?(?:\w+\s+)+(\w+)\s*\(",
+        func_pat=r"^(?!\s*(?:return|throw|new|else|yield|assert|do)\b)\s*(?:public|private|protected)?\s*(?:static\s+)?(?:\w+\s+)+(\w+)\s*\(",
         import_pats=(r"^import\s+([\w.]+);",),
         inherit_pat=r"class\s+(\w+)\s+extends\s+(\w+)",
     ),
@@ -296,7 +300,7 @@ def _split_base_clause(clause: str) -> list[str]:
 
 def extract_file(path: Path, root: Path | None = None) -> Graph:
     """Extract nodes and edges from a single code file."""
-    rel = str(path.relative_to(root)) if root else path.name
+    rel = path.relative_to(root).as_posix() if root else path.name
     ext = path.suffix.lower()
     spec = _EXT_TO_LANG.get(ext)
     if spec is None:
@@ -313,6 +317,7 @@ def extract_file(path: Path, root: Path | None = None) -> Graph:
                             file=rel, language=spec.name))
 
     lines = text.splitlines()
+    in_import_block = False
     for i, line in enumerate(lines, start=1):
         stripped = line.rstrip()
 
@@ -341,10 +346,32 @@ def extract_file(path: Path, root: Path | None = None) -> Graph:
                                             relation="defines", source_file=rel))
 
         # Imports
-        for pat in spec.import_pats:
-            m = re.search(pat, stripped)
+        import_pats, subject = spec.import_pats, stripped
+        if spec.import_block_open:
+            # A comment may sit between the keyword, the alias and the path
+            # (`import . /* c */ "unsafe"`), so match the code without comments.
+            subject = re.sub(r"/\*.*?(?:\*/|$)", " ", stripped).split("//")[0]
+            opened = re.match(spec.import_block_open, subject)
+            if opened and not in_import_block:
+                in_import_block = True
+                subject = subject[opened.end():]  # an entry may follow "(" on the same line
+            if in_import_block:
+                if subject.lstrip().startswith(")"):
+                    in_import_block = False
+                    import_pats = ()
+                else:
+                    import_pats = (spec.import_block_pat,)
+                    # `"fmt")` closes the list on the entry's own line
+                    in_import_block = not subject.rstrip().endswith(")")
+        for pat in import_pats:
+            m = re.search(pat, subject)
             if m:
-                target = m.group(1).split(".")[0].split("/")[-1].split("::")[0]
+                target = m.group(1)
+                if spec.name == "go":
+                    # Go paths start with a host and may end in a major version:
+                    # github.com/go-chi/chi/v5 -> chi, gopkg.in/yaml.v3 -> yaml
+                    target = re.sub(r"[./]v\d+$", "", target).split("/")[-1]
+                target = target.split(".")[0].split("/")[-1].split("::")[0]
                 if target:
                     nid = f"import::{target}"
                     if not any(n.id == nid for n in graph.nodes):

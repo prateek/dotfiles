@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from obsidian_wiki.sync import configure_sync, get_remote, run_sync
+from obsidian_wiki.sync import configure_sync, get_remote, run_sync, run_undo
 
 
 def _git(repo_dir: Path, *args: str) -> subprocess.CompletedProcess:
@@ -63,6 +63,8 @@ class TestConfigureSync:
 
     def test_does_not_reinit_existing_repo(self, vault):
         _git(vault, "init", "-q")
+        _git(vault, "config", "user.email", "test@example.com")  # a bare machine has no identity
+        _git(vault, "config", "user.name", "Test")
         (vault / "existing.md").write_text("keep me")
         _git(vault, "add", "-A")
         _git(vault, "commit", "-q", "-m", "seed")
@@ -126,6 +128,66 @@ class TestRunSync:
         log = _git(vault, "log", "--oneline").stdout
         assert "sync " in log
 
+    def test_never_commits_env_or_plugin_keys(self, vault, remote_repo):
+        configure_sync(vault, str(remote_repo))
+        (vault / ".gitignore").write_text("# the user's own, without secret rules\n")
+        _git(vault, "config", "user.email", "test@example.com")
+        _git(vault, "config", "user.name", "Test")
+        (vault / "note.md").write_text("hello")
+        (vault / ".env").write_text("ANTHROPIC_API_KEY=sk-test")
+        (vault / "sub").mkdir()
+        (vault / "sub" / ".env.local").write_text("TOKEN=x")
+        plugin = vault / ".obsidian" / "plugins" / "copilot"
+        plugin.mkdir(parents=True)
+        (plugin / "data.json").write_text('{"openAIApiKey": "sk-test"}')
+        assert run_sync(vault)[0] == 0
+        tracked = _git(vault, "ls-files").stdout.split()
+        assert "note.md" in tracked
+        assert not {".env", "sub/.env.local", ".obsidian/plugins/copilot/data.json"} & set(tracked)
+
+    def test_never_commits_staged_uppercase_or_nested_secrets(self, vault, remote_repo):
+        configure_sync(vault, str(remote_repo))
+        (vault / ".gitignore").write_text("# no secret rules\n")
+        _git(vault, "config", "user.email", "test@example.com")
+        _git(vault, "config", "user.name", "Test")
+        nested = "sub/.obsidian/plugins/x/data.json"
+        (vault / nested).parent.mkdir(parents=True)
+        for name in (".env", ".ENV.prod", nested):
+            (vault / name).write_text("TOKEN=x")
+        _git(vault, "add", ".env")
+        (vault / "note.md").write_text("hello")
+        assert run_sync(vault)[0] == 0
+        tracked = _git(vault, "ls-files").stdout.split()
+        assert "note.md" in tracked
+        assert not {".env", ".ENV.prod", nested} & set(tracked)
+
+    def test_staged_removal_of_a_tracked_env_still_goes_through(self, vault, remote_repo):
+        configure_sync(vault, str(remote_repo))
+        (vault / ".gitignore").write_text("# no secret rules\n")
+        _git(vault, "config", "user.email", "test@example.com")
+        _git(vault, "config", "user.name", "Test")
+        (vault / ".env").write_text("TOKEN=x")
+        _git(vault, "add", "-A")
+        _git(vault, "commit", "-qm", "old")
+        _git(vault, "rm", "-q", "--cached", ".env")
+        assert run_sync(vault)[0] == 0
+        assert ".env" not in _git(vault, "ls-files").stdout.split()
+        assert (vault / ".env").exists()
+
+    def test_undo_pending_leaves_env_alone(self, vault, remote_repo):
+        configure_sync(vault, str(remote_repo))
+        (vault / ".gitignore").write_text("# no secret rules\n")
+        _git(vault, "config", "user.email", "test@example.com")
+        _git(vault, "config", "user.name", "Test")
+        assert run_sync(vault)[0] == 0
+        (vault / ".env").write_text("TOKEN=x")
+        assert run_undo(vault, pending=True)[0] == 1  # only a secret is dirty
+        (vault / "note.md").write_text("hello")
+        assert run_undo(vault, pending=True)[0] == 0
+        assert (vault / ".env").read_text() == "TOKEN=x"
+        assert not (vault / "note.md").exists()
+        assert ".env" not in _git(vault, "log", "--all", "--name-only").stdout.split()
+
     def test_second_run_with_no_changes_is_clean(self, vault, remote_repo):
         configure_sync(vault, str(remote_repo))
         _git(vault, "config", "user.email", "test@example.com")
@@ -135,3 +197,52 @@ class TestRunSync:
         code, message = run_sync(vault)
         assert code == 0
         assert "nothing to commit" in message
+
+
+class TestRunUndo:
+    @pytest.fixture
+    def repo(self, vault):
+        _git(vault, "init", "-q")
+        _git(vault, "config", "user.email", "test@example.com")
+        _git(vault, "config", "user.name", "Test")
+        (vault / "a.md").write_text("one")
+        _git(vault, "add", "-A")
+        _git(vault, "commit", "-qm", "first")
+        return vault
+
+    def test_not_a_git_repo(self, vault):
+        assert run_undo(vault)[0] == 1
+
+    def test_reverts_last_commit_and_keeps_history(self, repo):
+        (repo / "b.md").write_text("two")
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-qm", "second")
+        code, message = run_undo(repo)
+        assert code == 0 and "second" in message
+        assert not (repo / "b.md").exists()
+        assert _git(repo, "rev-list", "--count", "HEAD").stdout.strip() == "3"
+
+    def test_dirty_tree_refused_without_pending(self, repo):
+        (repo / "b.md").write_text("two")
+        code, message = run_undo(repo)
+        assert code == 1 and "--pending" in message
+        assert (repo / "b.md").exists()
+
+    def test_pending_rolls_back_uncommitted_ingest(self, repo):
+        (repo / "a.md").write_text("changed")
+        (repo / "new.md").write_text("new")
+        assert run_undo(repo, pending=True)[0] == 0
+        assert (repo / "a.md").read_text() == "one"
+        assert not (repo / "new.md").exists()
+
+    def test_pending_with_clean_tree(self, repo):
+        assert run_undo(repo, pending=True)[0] == 1
+
+    def test_root_commit_cannot_be_undone(self, repo):
+        assert run_undo(repo)[0] == 1
+
+    def test_pending_without_history_leaves_no_checkpoint(self, vault):
+        _git(vault, "init", "-q")
+        (vault / "a.md").write_text("one")
+        assert run_undo(vault, pending=True)[0] == 1
+        assert _git(vault, "rev-list", "--all", "--count").stdout.strip() == "0"

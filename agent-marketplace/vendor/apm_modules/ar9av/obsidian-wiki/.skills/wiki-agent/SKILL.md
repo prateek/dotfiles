@@ -252,15 +252,15 @@ One locked call updates the log, the index, and the hot cache:
 
 ```bash
 obsidian-wiki memory sync WIKI-AGENT \
-  agent=<agent> query="<query>" \
-  sessions_searched=<N> sessions_ingested=<M> \
-  pages_created=<X> pages_updated=<Y> \
-  --takeaways "<one line: what was pulled in and what it changes>"
+  agent='<agent>' query='<query>' \
+  sessions_searched='<N>' sessions_ingested='<M>' \
+  pages_created='<X>' pages_updated='<Y>' \
+  --takeaways '<one line: what was pulled in and what it changes>' --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 Never hand-edit `index.md`, `log.md`, or `hot.md` — the command takes the lock that keeps a parallel writer from dropping your update.
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ---
 
@@ -320,3 +320,5 @@ Record one of:
 - `QMD skipped: QMD_WIKI_COLLECTION unset`
 - `QMD skipped: qmd CLI unavailable`
 - `QMD failed: <short error summary>`
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

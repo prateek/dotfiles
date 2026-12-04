@@ -1,7 +1,7 @@
 ---
 name: wiki-query
 description: >
-  Search and synthesize answers from the compiled Obsidian wiki, including cited and multi-hop answers. Use for questions about existing wiki knowledge or fast index-only lookups. Supports named-vault routing such as wiki-query @work; not for ingesting new sources.
+  Search and synthesize answers from the compiled Obsidian wiki, including cited and multi-hop answers. Use for questions about existing wiki knowledge or fast index-only lookups, and for challenge requests ("challenge this", "argue against X", "poke holes in my plan") that look for the vault's own evidence against a plan. Supports named-vault routing such as wiki-query @work; not for ingesting new sources.
 ---
 
 # Wiki Query — Knowledge Retrieval
@@ -85,6 +85,8 @@ Report the `graph` payload directly — do **not** re-derive it by reading pages
 3. If `answer_type == "path"` and `path` is non-empty → the connection is in `path`. Read only those pages.
 4. Otherwise → open only `should_read` pages (not all candidates). This replaces the speculative 5–10 page reads the old flow required.
 
+**Optional decision layer.** Run it only if the user enabled it (`OBSIDIAN_WIKI_DECISIONS` is set, or they asked for it). Add `--decide` to the command above, and a decision model judges each candidate's title and summary before you open anything. Confident misses move to `dropped_candidates` and `should_read` is rebuilt. If `decision.failed_open` is `true`, the output is the plain result, so use the decision tree unchanged. See `wiki-decisions`.
+
 > The graph used here excludes vault bookkeeping files (`index.md`, `log.md`, `hot.md`, `_insights.md`). They link to nearly every page, so including them made any two pages look ~2 hops apart and produced meaningless `A → index → B` paths.
 
 **Event time.** Pages may carry `valid_from` / `valid_until` / `superseded_by`
@@ -120,6 +122,7 @@ Classify the query type:
 - **Path / multi-hop query** — "How is X connected to Y?" / "What links X to Y?" / "Trace the chain from X to Z" / "What does X depend on transitively?" → X and Y don't link directly; the connection runs through intermediate pages. Use the multi-hop graph traversal in Step 4b.
 - **Synthesis query** — "What's the current thinking on X?" → Find all pages that touch X, synthesize
 - **Gap query** — "What don't I know about X?" → Find what's missing, check open questions sections
+- **Challenge query** — "challenge this" / "argue against X" / "poke holes in my plan" / "what did I decide about X?" → The user is about to commit to something. Look for the vault's own evidence *against* it. See "Challenge queries" under Step 5.
 
 Also decide the **mode**:
 - **Index-only mode** — triggered by "quick answer", "just scan", "don't read the pages", "fast lookup". Stops at Step 3. Answers from frontmatter + `index.md` only.
@@ -291,15 +294,27 @@ Pages with no lifecycle field (legacy pages predating the schema) are treated th
 
 Report the **`Source code:`** line using `source_repo`. When a local checkout resolved in step 2, append the concrete path so the reader can act on it (e.g. `<repo> — local checkout at ~/code/name/public/lib/anticheat.js`). When the query implies a code fix is wanted and a local checkout exists, name the specific files to edit and **offer to implement it as an explicit, separate next step** — but never edit during the query itself (see the READ-ONLY guard above). If no local checkout resolves, report the repo and say the code is not checked out on this machine.
 
+**Challenge queries.** The job is to argue with the user using their own notes, not to be agreeable. Run the normal retrieval on the idea's topic, then search further for:
+- earlier decisions on the same question, especially ones that went the other way (`synthesis/`, `projects/`, pages with "decision", "decided", "chose", "rejected", "won't do");
+- things that failed or were rolled back: post-mortems, "gotcha", "broke", "reverted", `lifecycle: disputed` or `archived` pages, `contradicts` relationships;
+- open questions and constraints the idea would run into.
+
+Lead the answer with the strongest counter-evidence, each point quoted or closely paraphrased with its `[[page]]` and date, e.g. *"[[synthesis/rust-rewrite]] (2025-11-02) says the rewrite was abandoned over build times. What is different now?"* Then list what the vault says in favour, if anything. End with one or two questions the user should answer before going ahead. If the vault holds nothing against the idea, say so plainly. Never invent an objection the notes don't support: an empty challenge is a useful answer.
+
+**Public claims about the owner.** When the question is what may be *said* about the
+owner or their company ("what can I claim in the deck", "user-facing answer"), and
+`_meta/facts.md` exists, answer from its approved rows first, quoting each claim's
+source and as-of date. Never present a retired row as current.
+
 ### Step 6: Log the Query
 
 This is the *only* write this skill performs — do not edit anything else, and do not append to `log.md` by hand:
 
 ```bash
 obsidian-wiki memory log QUERY \
-  query="the user's question" result_pages=<N> \
-  mode=<normal|index_only|filtered> escalated=<true|false> \
-  candidates_seen=<N> candidates_used=<N> dropped=<N>
+  query="the user's question" result_pages='<N>' \
+  mode='<normal|index_only|filtered>' escalated='<true|false>' \
+  candidates_seen='<N>' candidates_used='<N>' dropped='<N>'
 ```
 
 The command takes the memory lock and appends one parseable line; it never touches `index.md` or `hot.md`.

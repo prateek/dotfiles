@@ -1,6 +1,7 @@
 <h1 align="center">obsidian-wiki</h1>
+<!-- mcp-name: io.github.Ar9av/obsidian-wiki -->
 
-<p align="center"><b>A digital brain you grow with your AI agent.</b></p>
+<p align="center"><b>A unified digital brain you grow with your AI agents.</b></p>
 
 <p align="center">
   It remembers what you figure out, connects it to what you already know,<br>
@@ -15,11 +16,8 @@
 </p>
 
 <p align="center">
-  <img width="768" alt="obsidian-wiki" src="assets/hero.png" />
-</p>
-
-<p align="center">
-  <img width="768" alt="obsidian-wiki CLI: query, lint and context-pack on a demo vault" src="assets/demo.gif" />
+  <img width="900" alt="obsidian-wiki web viewer: Ask answers a question from the vault with cited page links" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-ask.png" />
+  <br><sub>Ask: a cited answer from the sample vault, in the local web viewer.</sub>
 </p>
 
 <p align="center">
@@ -68,6 +66,12 @@ Other paths — `git clone`, Claude Code plugin, Skills CLI, multiple vaults →
 
 ## What you actually do
 
+<p align="center">
+  <img width="760" alt="The loop: feed it, it compiles into linked pages, ask it, keep it honest; every session starts from what the last one left behind" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/main/assets/loop.svg" />
+</p>
+
+**Start with three.** `/wiki-setup` once, `/wiki-capture` to save what you just worked out, `/wiki-query` to get it back. Everything below is there when you need it.
+
 **Feed it.** Anything text-shaped: docs, PDFs, chat exports, meeting transcripts, screenshots, URLs.
 
 ```text
@@ -76,6 +80,8 @@ Other paths — `git clone`, Claude Code plugin, Skills CLI, multiple vaults →
 /wiki-capture                       # save this conversation
 /wiki-history-ingest claude         # mine everything you've ever asked Claude
 ```
+
+No terminal handy? Drop files, paste notes or add links in the [web viewer's Inbox](#work-in-your-browser). They wait in `_raw/` for the next ingest.
 
 **Ask it.** Answers come back with `[[wikilink]]` citations, not vibes.
 
@@ -115,6 +121,49 @@ Want to look before you build? [`examples/demo-vault/`](https://github.com/Ar9av
 
 Or export the whole graph to `graph.json`, GraphML (Gephi/yEd), Neo4j Cypher, Postgres SQL, or a self-contained interactive `graph.html`.
 
+## Work in your browser
+
+No Obsidian needed. The vault comes with a local web viewer:
+
+```bash
+pip install 'obsidian-wiki[server]'   # Python 3.10+
+obsidian-wiki ui                      # opens http://127.0.0.1:3114/ui
+```
+
+It's more than a reader:
+
+- **Ask.** Answers come from your own pages, cited, with a "Worth adding" list of the gaps it hit. Web search is on by default, to fill them, and you can switch it off in Settings or per question. It runs on your Claude subscription through Claude Code, or on an Anthropic API key you save in Settings. The relevant excerpts (and any search queries) go to the model you pick. The rest of the vault stays on your machine.
+- **Inbox.** Drop files anywhere, paste a note or a screenshot, add a link. Everything waits in `_raw/` until the next ingest, or hit **Ingest now**.
+- **Actions.** What needs doing next (unsorted files, lint findings, stale threads), with one-click runs of ingest, lint, cross-linker, synthesize and digest.
+- **Insights.** Hubs, bridges, clusters and blind spots in your link graph, plus questions worth asking about them.
+- **Vault switcher.** Jump between the vaults you set up with `/wiki-switch`.
+- And the reading side: search, rendered pages with backlinks and properties, the graph, activity, profile and open threads, the hot cache, and vault health.
+
+It listens on loopback only. Use `--vault` to choose a vault and `--port` to change the port.
+
+<table>
+  <tr>
+    <td><img width="440" alt="obsidian-wiki web viewer: overview with next actions" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-overview.png" /></td>
+    <td><img width="440" alt="obsidian-wiki web viewer: inbox" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-inbox.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="440" alt="obsidian-wiki web viewer: insights" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-insights.png" /></td>
+    <td><img width="440" alt="obsidian-wiki web viewer: a rendered page with backlinks" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-page.png" /></td>
+  </tr>
+</table>
+
+**Connect any agent to it.** Open **Connect an agent** in the sidebar:
+
+1. Pick your agent (Claude Code, Codex, Cursor, Claude Desktop, Gemini CLI, VS Code, Windsurf, or any MCP client) and copy the config. Stdio needs no server running. HTTP points at a hosted vault.
+2. MCP clients receive usage instructions from the server when they connect. For a client that ignores server instructions, paste the memory instructions into the agent's `AGENTS.md` / `CLAUDE.md` so it still recalls at session start and saves findings back.
+3. Check it: ask the agent to call `memory_recap`.
+
+<p align="center">
+  <img width="900" alt="obsidian-wiki web viewer: connect an agent" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-connect.png" />
+</p>
+
+More → **[Web viewer](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/deployment.md#web-viewer)**
+
 ## Use it from Python
 
 ```python
@@ -135,10 +184,6 @@ More → **[Python API](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/py
 
 A session starts with the vault's memory already in context — who you are, what threads are open, what changed recently — and ends by capturing anything reusable before the context closes.
 
-<p align="center">
-  <img width="720" alt="session lifecycle: recap injected at start, capture nudged at stop" src="https://github.com/Ar9av/obsidian-wiki/blob/main/docs/images/memory-session-lifecycle.png?raw=true" />
-</p>
-
 `index.md`, `log.md`, `hot.md`, and the owner profile and todo index under `_meta/` all go through one writer that takes a lock and writes atomically, so parallel agents can't drop each other's updates.
 
 More → **[Memory Surface](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/memory.md)**
@@ -151,7 +196,14 @@ More → **[Memory Surface](https://github.com/Ar9av/obsidian-wiki/blob/main/doc
 - **Queries stay cheap as it grows.** Titles, tags, and summaries get read before page bodies. 20 pages or 2000, roughly the same cost.
 - **It's yours.** Plain markdown in a folder. Push it to a private repo, open it in Obsidian, grep it, delete it. No service, no lock-in, nothing leaves your machine.
 - **It carries context across sessions.** An owner profile, open threads, and a running snapshot get injected at session start, so you don't re-explain yourself.
-- **Works where you already work.** One `.skills/` directory, symlinked into every agent you use.
+- **Works where you already work.** One `skills/` directory, symlinked into every agent you use.
+
+**What it isn't**
+
+- **Not a transcript recorder.** Nothing is saved unless you or a skill decides it's worth keeping. The end-of-session hook only suggests a capture.
+- **Not a sync service or a backup.** It's a folder. Put it in git or your own sync.
+- **Not an oracle.** Pages are as good as their sources. Inferred claims are marked, and lint flags pages drifting into guesswork.
+- **Not a file converter.** Your agent reads text, PDFs, and images itself. Audio and video are skipped, and Office files depend on your agent. [What each input actually gets](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/architecture.md#what-each-input-actually-gets)
 
 More → **[Architecture](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/architecture.md)**
 
@@ -229,8 +281,9 @@ Full data, per-run logs and the scaling measurements are in
 | **[Python API](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/python-api.md)** | `from obsidian_wiki import Memory` — use a vault as agent memory |
 | **[Memory Surface](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/memory.md)** | The index, log, hot cache, owner profile, and todo index |
 | **[Session Brain](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/session-brain.md)** | Topic graph over your agent session history |
+| **[Decision layer](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/decisions.md)** | Optional and off by default: hand small relevance, ingest-triage and contradiction judgments to a decision model (TypeSafe Jev). Fails open, never writes |
 | **[Browser Extension](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/browser-extension.md)** | Capture pages into the vault, and fill web forms from it |
-| **[Deployment](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/deployment.md)** | Run a vault as a Dockerized memory service agents reach over HTTP/MCP |
+| **[Deployment](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/deployment.md)** | The local web viewer, connecting agents over MCP, and self-hosting a vault (Docker or `obsidian-wiki serve`) with TLS, a read-only key and git sync |
 | **[Contributing](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/contributing.md)** | Adding skills, keeping the READMEs in sync |
 
 ## Contributing

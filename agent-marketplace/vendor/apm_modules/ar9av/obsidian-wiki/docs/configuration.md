@@ -74,7 +74,7 @@ Two keys sit in the frontmatter of the root `index.md` rather than in a config f
 
 ![Session lifecycle](images/memory-session-lifecycle.png)
 
-Two Claude Code hooks bracket a session. Register them with `obsidian-wiki hooks install`; check them with `hooks status` or `doctor`. `wiki-session-recap.sh` runs at SessionStart and injects the owner profile, open threads, and recent vault activity. `wiki-stop-capture.sh` runs at Stop and nudges a quick capture when the session changed anything.
+Two Claude Code hooks bracket a session. Register them with `obsidian-wiki hooks install`; check them with `hooks status` or `doctor`. `wiki-session-recap.sh` runs at SessionStart and injects the owner profile, open threads, and recent vault activity. `wiki-stop-capture.sh` runs at Stop and nudges a quick capture when the session changed anything. `wiki-precompact-capture.sh` runs at PreCompact and asks the compaction summary to keep capture candidates (`WIKI_PRECOMPACT_CAPTURE=off` disables it). `wiki-prompt-recall.sh` is opt-in (`hooks install --only UserPromptSubmit`): it adds the few notes relevant to each prompt, or nothing.
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -85,6 +85,8 @@ Two Claude Code hooks bracket a session. Register them with `obsidian-wiki hooks
 | `WIKI_RECAP_PROJECT` | Override the project the recap is scoped to (default: git repo name) | *(auto)* |
 | `WIKI_RECAP_DEBUG` | `1` makes the recap hook explain each silent exit on stderr | *(off)* |
 | `WIKI_STOP_CAPTURE` | `false` skips the end-of-session capture nudge | *(on)* |
+| `WIKI_PROMPT_RECALL` | `false` silences the opt-in per-prompt recall hook | *(on once registered)* |
+| `WIKI_RECALL_TIMEOUT` | Seconds before a per-prompt recall is abandoned | `5` |
 | `WIKI_STOP_REARM_SECONDS` | Elapsed time before the capture nudge can fire again | `21600` |
 | `WIKI_STOP_REARM_EDITS` | New edits required before the nudge can fire again | `10` |
 
@@ -126,7 +128,7 @@ Staged pages aren't visible in Obsidian's graph until promoted. `wiki-status` li
 
 ## Vault Skill Factory
 
-`vault-skill-factory` turns mature curated pages into portable Agent Skills. Generated skills land in a **review directory** — never auto-installed, never written into `.skills/`.
+`vault-skill-factory` turns mature curated pages into portable Agent Skills. Generated skills land in a **review directory** — never auto-installed, never written into `skills/`.
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -137,7 +139,7 @@ Staged pages aren't visible in Obsidian's graph until promoted. `wiki-status` li
 
 For long PDFs — books, reports — PageIndex builds a table-of-contents tree (section titles, summaries, page ranges) before ingest, so the agent reads only the relevant sections. Without it, `wiki-ingest` reads PDFs directly.
 
-Install: clone [PageIndex](https://github.com/VectifyAI/PageIndex), create a venv, and put an LLM key in its `.env` (LiteLLM). See `.skills/wiki-ingest/references/pageindex.md`.
+Install: clone [PageIndex](https://github.com/VectifyAI/PageIndex), create a venv, and put an LLM key in its `.env` (LiteLLM). See `skills/wiki-ingest/references/pageindex.md`.
 
 | Variable | What it does | Default |
 |---|---|---|
@@ -145,6 +147,14 @@ Install: clone [PageIndex](https://github.com/VectifyAI/PageIndex), create a ven
 | `PAGEINDEX_MODEL` | LiteLLM model id PageIndex uses | `openai/glm-4.6` |
 | `PAGEINDEX_MIN_PAGES` | Only preprocess PDFs with at least this many pages | `30` |
 | `PAGEINDEX_WORKSPACE` | Cache dir for `*_structure.json` | `<PAGEINDEX_REPO>/results` |
+
+## URL ingest (optional)
+
+When the `firecrawl` CLI isn't installed, `/ingest-url` falls back to [Jina Reader](https://jina.ai/reader) for PDFs and JavaScript-rendered pages. It works without a key at a low rate limit. See `skills/wiki-ingest/references/url-sources.md`.
+
+| Variable | What it does | Default |
+|---|---|---|
+| `JINA_API_KEY` | Raises the Jina Reader rate limit | *(empty, keyless)* |
 
 ## QMD semantic search (optional)
 
@@ -203,10 +213,12 @@ Missing CodeGraph never breaks normal `wiki-update` or `doctor` runs. The graph 
 
 | Variable | What it does | Default |
 |---|---|---|
-| `CODE_UNDERSTANDING_BACKEND` | How `wiki-update` understands project structure: `auto` (CodeGraph when available, else the built-in `ast-extract` + `rg`), `builtin` (always the built-in, dependency-free), or `codegraph` (explicitly require CodeGraph; warn/error if unavailable) | `auto` |
+| `CODE_UNDERSTANDING_BACKEND` | How `wiki-update` understands project structure: `auto` (CodeGraph when available, else a Graphify graph when `graphify-out/graph.json` exists, else the built-in `ast-extract` + `rg`), `builtin` (always the built-in, dependency-free), `codegraph` (explicitly require CodeGraph; warn/error if unavailable), or `graphify` (explicitly require a Graphify graph) | `auto` |
 | `CODE_UNDERSTANDING_CODEGRAPH_BIN` | Path to the `codegraph` binary if it isn't on `PATH` | *(empty)* |
 
-Both variables resolve like `OBSIDIAN_VAULT_PATH`: a real environment variable wins (empty counts as unset), then the nearest `.env` walking up from the project directory (stopping at the first one that sets a `CODE_UNDERSTANDING` key), then the global config ([where the global config lives](#where-the-global-config-lives)), then the default.
+`CODE_UNDERSTANDING_BACKEND` resolves like `OBSIDIAN_VAULT_PATH`: a real environment variable wins (empty counts as unset), then the nearest `.env` walking up from the project directory (stopping at the first one that sets a `CODE_UNDERSTANDING` key), then the global config ([where the global config lives](#where-the-global-config-lives)), then the default.
+
+`CODE_UNDERSTANDING_CODEGRAPH_BIN` names a program that gets executed, so it is read only from the environment or the global config — never from a project `.env`, which belongs to the repository being analysed and may come from someone else. A relative path is resolved against your current directory, not the project's.
 
 ### Setup (optional)
 
@@ -222,6 +234,12 @@ Verify with `obsidian-wiki doctor --project .` — the `code-understanding.codeg
 
 - The first enhanced `wiki-update` run auto-initializes the project's `.codegraph/` index; later runs sync only what changed.
 - Your agent can run the install for you — just ask it to use CodeGraph when running `/wiki-update`.
+
+### Using a Graphify graph
+
+If you already run [Graphify](https://github.com/Graphify-Labs/graphify) on a project, `wiki-update` reads its graph instead of re-parsing the code. Run `graphify .` in the project as usual; with `auto`, a `graphify-out/graph.json` beside the project is picked up when CodeGraph isn't installed. obsidian-wiki only reads that file. It never runs Graphify or spends tokens rebuilding the graph, and warns when `graph.json` is older than the newest committed file.
+
+Each edge keeps Graphify's confidence as the focus-map item's `evidence` (`graphify-extracted`, `graphify-inferred`, `graphify-ambiguous`), with extracted edges ranked first. Graphify maps what the code *is*; the vault keeps what you decided and learned about it.
 
 ## `_raw/` staging directory
 
@@ -312,14 +330,38 @@ Pages can carry a `visibility/` tag marking their intended reach. This is **enti
 
 `visibility/` tags are **system tags** — they don't count toward the 5-tag limit and are listed separately from domain/type tags in the taxonomy.
 
+## Decision layer (optional)
+
+Read by `graph-query --decide` and `obsidian-wiki decide …` from the process environment, so export these in your shell rather than only writing them to `.env`. Everything is off until `OBSIDIAN_WIKI_DECISIONS` is set, or `--decide` is passed. Full guide: [Decision layer](decisions.md).
+
+| Variable | What it does | Default |
+|---|---|---|
+| `OBSIDIAN_WIKI_DECISIONS` | `typesafe` turns the layer on for every command that supports it | `off` |
+| `TYPESAFE_API_KEY` | Bearer key for `api.typesafe.ai`. Read from the environment only, never printed; `decide status` reports only `key_present` | *(unset)* |
+| `OBSIDIAN_WIKI_DECISIONS_MODEL` | Model ID, pinned so thresholds stay meaningful | `jev-1.14.0` |
+| `OBSIDIAN_WIKI_DECISIONS_ACT` | Confidence at or above which a decision is acted on | `0.9` |
+| `OBSIDIAN_WIKI_DECISIONS_CONFIRM` | Confidence at or above which a decision is kept but flagged to confirm | `0.5` |
+| `OBSIDIAN_WIKI_DECISIONS_TIMEOUT` | Seconds per backend call; on timeout the command prints its plain result | `5` |
+| `OBSIDIAN_WIKI_DECISIONS_URL` | Backend base URL; must be `https` (or `http` to loopback) | `https://api.typesafe.ai` |
+
 ## Memory server (optional)
 
-Only read by `obsidian_wiki/server.py`, the Dockerized HTTP + MCP front end. Irrelevant to local
+Only read by `obsidian_wiki/server.py`, the HTTP + MCP front end that `obsidian-wiki serve` and the Docker image run. Irrelevant to local
 skill use. Full guide: [Deployment](deployment.md).
 
 | Variable | What it does | Default |
 |---|---|---|
-| `WIKI_API_KEY` | Bearer token required on every `/v1/*` and `/mcp` request | *(none — the server refuses to start without it)* |
+| `WIKI_API_KEY` | Bearer token required on every `/v1/*` and `/mcp` request | *(none — the server refuses to start without it or `WIKI_READ_KEY`)* |
+| `WIKI_READ_KEY` | Second token that can search and read but not write; alone, it makes the server read-only | *(unset)* |
+| `WIKI_WRITE_HOOK` | Command run on every page the server writes; it can reject or rewrite the page. See [Write hook](deployment.md#write-hook) | *(unset)* |
 | `WIKI_ALLOW_ANONYMOUS` | `1` disables auth entirely. Local development only | *(unset)* |
 | `WIKI_PORT` | Port the server listens on | `8080` |
 | `WIKI_HOST` | Interface to bind. The Docker image sets `0.0.0.0`; override only to expose the server deliberately | `127.0.0.1` |
+| `WIKI_GIT_REMOTE` | Git remote an empty vault is cloned from when the server starts | *(unset)* |
+| `WIKI_GIT_SYNC_INTERVAL` | Seconds between two-way git syncs (commit, rebase onto the remote, push); `0` is off | `0` |
+| `WIKI_OAUTH` | `1` turns on OAuth 2.1 sign-in for MCP clients (consent page asks for a vault key) | *(unset)* |
+| `WIKI_PUBLIC_URL` | The `https://` address clients reach; the OAuth issuer. Required with `WIKI_OAUTH=1` | *(unset)* |
+| `WIKI_RATE_LIMIT` | Requests per client per minute; `0` is off | `600` |
+| `WIKI_AUTH_LOCKOUT` | Rejected credentials (per client, per window) before a 429 lockout; `0` is off | `10` |
+| `WIKI_AUTH_LOCKOUT_SECONDS` | Failure window and lockout length | `300` |
+| `WIKI_TRUSTED_PROXIES` | Proxies whose `X-Forwarded-For` names the real client (addresses, CIDRs, `*`) | `127.0.0.1` |

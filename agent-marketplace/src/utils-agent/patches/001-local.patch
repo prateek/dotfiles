@@ -1,5 +1,5 @@
 diff --git a/skills/acpx-cli/SKILL.md b/skills/acpx-cli/SKILL.md
-index c54dec2..37367b1 100644
+index fa6427d..636cdf8 100644
 --- a/skills/acpx-cli/SKILL.md
 +++ b/skills/acpx-cli/SKILL.md
 @@ -1,5 +1,5 @@
@@ -10,20 +10,27 @@ index c54dec2..37367b1 100644
  ---
  
 diff --git a/skills/orca-stration/SKILL.md b/skills/orca-stration/SKILL.md
-index 4ecd426..d896c47 100644
+index 45f51b3..272ba71 100644
 --- a/skills/orca-stration/SKILL.md
 +++ b/skills/orca-stration/SKILL.md
-@@ -1,13 +1,9 @@
+@@ -1,20 +1,9 @@
  ---
  name: orchestration
  description: >-
--  Coordinate supervised Orca workers: threaded messages, blocking ask/reply,
--  task dispatch, worker_done/escalation waits, task DAGs, decision gates,
--  coordinator loops, and decomposing work across agents. Use `orca-cli` for full
--  ownership handoffs — "hand off", "handoff", "handover", "give this to another
--  agent", "another worktree" — unless asked to supervise, monitor, or coordinate
--  a DAG, and for terminal control, lightweight terminal prompts, shell commands,
--  Orca worktree management, and reading or waiting on terminals.
+-  Run work in separate Orca worker agents and get their results back. Use when
+-  the user invokes /orchestration, asks for Orca workers or supervision
+-  (monitor, task DAGs, ask/reply, decision gates), or asks to split,
+-  parallelize or fan out code changes across agents, worktrees or branches;
+-  use Orca workers for those. Also use when the work needs a different agent
+-  (such as Codex from Claude) or its own Orca workspace: "Have Codex (or
+-  Claude) review this and report back" means an Orca worker of that agent.
+-  Also use when you are a dispatched worker (a prompt with Task and Dispatch
+-  IDs: ask, worker_done). Unless the user asks for Orca workers or a named
+-  agent, searches, reads and research in your workspace stay with your own
+-  subagents, even in parallel. Use `orca-cli` to hand work off
+-  with nothing expected back ("hand off", "handover", "give this to another
+-  agent", "another worktree"), and for terminal control, shell commands,
+-  worktree management, and reading or waiting on terminals.
 +  Structured multi-agent coordination in Orca: task dispatch, DAGs, decision
 +  gates, and coordinator loops. Use only when the user asks for orchestration
 +  by name; use `orca-cli` for handoffs, terminals, and worktrees.

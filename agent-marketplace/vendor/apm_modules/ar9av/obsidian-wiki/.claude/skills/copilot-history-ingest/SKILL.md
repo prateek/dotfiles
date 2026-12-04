@@ -241,6 +241,8 @@ Don't create one wiki page per session. Instead:
 
 ## Step 5: Distill into Wiki Pages
 
+**Dates:** follow `wiki-ingest`'s event-time rules. Resolve relative dates ("yesterday", "last week") against the session/message timestamp, never today, and when a newer session contradicts an existing page, invalidate the old claim (`## History` or `valid_until` + `superseded_by`) rather than overwriting it.
+
 Each Copilot project maps to a project directory in the vault. Derive the project name from `cwd` or `repository`:
 
 ```
@@ -317,19 +319,19 @@ Update `index.md`, `log.md`, and `hot.md` with one locked call:
 
 ```bash
 obsidian-wiki memory sync COPILOT_HISTORY_INGEST \
-  projects=<projects> sessions=<sessions> checkpoints=<checkpoints> \
-  pages_updated=<pages_updated> pages_created=<pages_created> \
-  mode=<mode> \
-  --takeaways "Ingested 5 Copilot sessions across 2 projects; surfaced patterns in API design and testing strategy."
+  projects='<projects>' sessions='<sessions>' checkpoints='<checkpoints>' \
+  pages_updated='<pages_updated>' pages_created='<pages_created>' \
+  mode='<mode>' \
+  --takeaways "Ingested 5 Copilot sessions across 2 projects; surfaced patterns in API design and testing strategy." --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 Never hand-edit `index.md`, `log.md`, or `hot.md` — the command takes the lock that keeps a parallel writer from dropping your update. `--takeaways` is the one-line conceptual summary that used to go in Recent Activity;
 omit it to leave the previous takeaways untouched.
 
 If an ongoing project is now better understood, record the thread so the next
-session picks it up: `obsidian-wiki memory todo add "<thread>" --origin projects/<name>.md`.
+session picks it up: `obsidian-wiki memory todo add '<thread>' --origin projects/<name>.md`.
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ## Privacy
 
@@ -377,3 +379,5 @@ Record one of:
 - `QMD skipped: QMD_WIKI_COLLECTION unset`
 - `QMD skipped: qmd CLI unavailable`
 - `QMD failed: <short error summary>`
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

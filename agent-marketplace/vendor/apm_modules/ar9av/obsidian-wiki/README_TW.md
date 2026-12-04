@@ -1,4 +1,5 @@
 <h1 align="center">obsidian-wiki</h1>
+<!-- mcp-name: io.github.Ar9av/obsidian-wiki -->
 
 <p align="center"><b>一個由 AI agent 陪你一起養大的數位大腦。</b></p>
 
@@ -16,11 +17,8 @@
 </p>
 
 <p align="center">
-  <img width="768" alt="obsidian-wiki" src="assets/hero.png" />
-</p>
-
-<p align="center">
-  <img width="768" alt="obsidian-wiki CLI：在範例 vault 上執行 query、lint 與 context-pack" src="assets/demo.gif" />
+  <img width="900" alt="obsidian-wiki 網頁檢視器：Ask 以附引用連結的方式，從 vault 回答問題" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-ask.png" />
+  <br><sub>Ask：在本機網頁檢視器中，從範例 vault 得到附引用的答案。</sub>
 </p>
 
 <p align="center">
@@ -69,6 +67,12 @@ Plugin 裡的 skill 會加上命名空間（`/obsidian-wiki:wiki-ingest`），�
 
 ## 你實際會做的事
 
+<p align="center">
+  <img width="760" alt="循環：餵養它、編譯成互相連結的頁面、向它提問、保持正確；每個 session 都從上一次留下的地方開始" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/main/assets/loop.svg" />
+</p>
+
+**先從三個開始。** `/wiki-setup` 執行一次，`/wiki-capture` 把剛想通的事存起來，`/wiki-query` 把它找回來。以下其他功能，需要時再用。
+
 **餵養它。** 任何文字形式的東西：文件、PDF、聊天匯出、會議逐字稿、截圖、網址。
 
 ```text
@@ -77,6 +81,8 @@ Plugin 裡的 skill 會加上命名空間（`/obsidian-wiki:wiki-ingest`），�
 /wiki-capture                       # 把這段對話存下來
 /wiki-history-ingest claude         # 挖出你問過 Claude 的所有東西
 ```
+
+手邊沒有終端機？可以在[網頁檢視器的 Inbox](#在瀏覽器中操作) 拖入檔案、貼上筆記或加入連結。它們會留在 `_raw/`，等下一次 ingest 處理。
 
 **問它。** 回答會附上 `[[wikilink]]` 引用，而不是憑感覺。
 
@@ -116,6 +122,49 @@ obsidian-wiki sessions-query "the auth bug with the weird retry loop"
 
 你也可以把整個圖譜匯出成 `graph.json`、GraphML（Gephi/yEd）、Neo4j Cypher、Postgres SQL，或一個自帶所有資源的互動式 `graph.html`。
 
+## 在瀏覽器中操作
+
+不需要 Obsidian。vault 附帶一個本機網頁檢視器：
+
+```bash
+pip install 'obsidian-wiki[server]'   # Python 3.10 以上
+obsidian-wiki ui                      # 開啟 http://127.0.0.1:3114/ui
+```
+
+它不只是閱讀器：
+
+- **Ask。** 答案來自你自己的頁面，附引用，並列出它遇到的缺口（「Worth adding」）。網路搜尋預設開啟，用來補上這些缺口，你可以在 Settings 或每次提問時關閉它。它可以透過 Claude Code 使用你的 Claude 訂閱，或使用你在 Settings 儲存的 Anthropic API key。相關摘錄（以及任何搜尋查詢）會送給你選的模型，vault 的其餘內容都留在你的電腦上。
+- **Inbox。** 在任何地方拖入檔案、貼上筆記或螢幕截圖、加入連結。一切都會留在 `_raw/`，等下一次 ingest，或直接按 **Ingest now**。
+- **Actions。** 接下來該做什麼（未整理的檔案、lint 發現、過期的事項），並可一鍵執行 ingest、lint、cross-linker、synthesize 與 digest。
+- **Insights。** 連結圖譜中的 hub、橋接頁、群集與盲點，以及值得提出的問題。
+- **Vault 切換器。** 在你用 `/wiki-switch` 設定的 vault 之間切換。
+- 還有閱讀功能：搜尋、含反向連結與屬性的渲染頁面、圖譜、活動紀錄、個人檔案與未完成事項、hot cache，以及 vault 健康狀態。
+
+它只監聽 loopback。用 `--vault` 指定 vault，用 `--port` 更改連接埠。
+
+<table>
+  <tr>
+    <td><img width="440" alt="obsidian-wiki 網頁檢視器：含下一步行動的總覽" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-overview.png" /></td>
+    <td><img width="440" alt="obsidian-wiki 網頁檢視器：Inbox" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-inbox.png" /></td>
+  </tr>
+  <tr>
+    <td><img width="440" alt="obsidian-wiki 網頁檢視器：Insights" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-insights.png" /></td>
+    <td><img width="440" alt="obsidian-wiki 網頁檢視器：含反向連結的頁面" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-page.png" /></td>
+  </tr>
+</table>
+
+**把任何 agent 接上它。** 在側邊欄打開 **Connect an agent**：
+
+1. 選擇你的 agent（Claude Code、Codex、Cursor、Claude Desktop、Gemini CLI、VS Code、Windsurf 或任何 MCP client）並複製設定。stdio 不需要執行伺服器；HTTP 則連到託管的 vault。
+2. MCP 用戶端連線時會從伺服器收到使用說明。若用戶端忽略伺服器說明，再把記憶使用說明貼進 agent 的 `AGENTS.md` / `CLAUDE.md`，讓它在 session 開始時仍會去回顧，並把發現存回來。
+3. 驗證：請 agent 呼叫 `memory_recap`。
+
+<p align="center">
+  <img width="900" alt="obsidian-wiki 網頁檢視器：連接 agent" src="https://raw.githubusercontent.com/Ar9av/obsidian-wiki/f55805110865cd7c1b7c77b8f8edd4552eab58cf/docs/images/ui-connect.png" />
+</p>
+
+更多 → **[Web viewer](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/deployment.md#web-viewer)**（英文）
+
 ## 用 Python 直接使用
 
 ```python
@@ -136,10 +185,6 @@ memory.recap()                       # 在 session 開始時注入
 
 一個 session 開始時，vault 的記憶就已經在 context 裡了——你是誰、有哪些未完成的線索、最近改了什麼——並在結束時，趁 context 關閉前把值得留下的內容擷取起來。
 
-<p align="center">
-  <img width="720" alt="session 生命週期：開始時注入回顧，結束時提示擷取" src="https://github.com/Ar9av/obsidian-wiki/blob/main/docs/images/memory-session-lifecycle.png?raw=true" />
-</p>
-
 `index.md`、`log.md`、`hot.md`，以及 `_meta/` 底下的擁有者檔案與待辦索引，全都經由同一個 writer 寫入；它會取得 lock 並以 atomic 方式寫檔，所以平行執行的 agent 不會蓋掉彼此的更新。
 
 更多 → **[Memory Surface](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/memory.md)**
@@ -152,7 +197,14 @@ memory.recap()                       # 在 session 開始時注入
 - **查詢成本不隨規模爆炸。** 先讀標題、tag 和 summary，需要時才打開頁面內容。20 頁或 2000 頁，成本差不多。
 - **它是你的。** 就是資料夾裡的純 markdown。推到私人 repo、用 Obsidian 打開、用 grep 搜、直接刪掉都行。沒有服務、沒有鎖定，什麼都不會離開你的機器。
 - **它會把脈絡帶到下一個 session。** 擁有者檔案、未完成的線索，以及一份滾動的快照，會在 session 開始時注入，你不用再把自己重新介紹一遍。
-- **在你原本工作的地方就能用。** 一個 `.skills/` 目錄，symlink 到你使用的每一個 agent。
+- **在你原本工作的地方就能用。** 一個 `skills/` 目錄，symlink 到你使用的每一個 agent。
+
+**它不是什麼**
+
+- **不是逐字稿錄音機。** 除非你或某個 skill 判斷值得保留，否則什麼都不會被存下來。session 結束時的 hook 只會建議做一次 capture。
+- **不是同步服務，也不是備份。** 它就是一個資料夾。放進 git 或你自己的同步工具。
+- **不是神諭。** 頁面的品質取決於來源。推論出來的陳述會被標記，lint 會標出開始偏向臆測的頁面。
+- **不是檔案轉換器。** 你的 agent 會自己讀文字、PDF 和圖片。音訊和影片會被略過，Office 檔案則取決於你的 agent。[每種輸入實際會得到什麼](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/architecture.md#what-each-input-actually-gets)（英文）
 
 更多細節請見 **[Architecture](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/architecture.md)**（英文）
 
@@ -216,8 +268,9 @@ memory.recap()                       # 在 session 開始時注入
 | **[Python API](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/python-api.md)** | `from obsidian_wiki import Memory`——把 vault 當成 agent 記憶使用 |
 | **[Memory Surface](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/memory.md)** | index、log、hot cache、擁有者檔案與待辦索引 |
 | **[Session Brain](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/session-brain.md)** | 建立在 agent session 歷史之上的主題圖譜 |
+| **[Decision layer](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/decisions.md)** | 選用功能，預設關閉：把相關性判斷、ingest 分流與矛盾篩檢這類小決策交給決策模型（TypeSafe Jev）。失敗時回到原本結果（fail open），且從不寫入 |
 | **[Browser Extension](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/browser-extension.md)** | 將網頁擷取進 vault，並用 vault 內容填寫網頁表單 |
-| **[Deployment](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/deployment.md)** | 以 Docker 將 vault 部署成記憶服務，讓 agent 透過 HTTP/MCP 存取 |
+| **[Deployment](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/deployment.md)** | 本機網頁檢視器、透過 MCP 連接 agent，以及自架 vault（Docker 或 `obsidian-wiki serve`），支援 TLS、唯讀金鑰與 git 同步 |
 | **[Contributing](https://github.com/Ar9av/obsidian-wiki/blob/main/docs/contributing.md)** | 新增 skill、維持兩份 README 同步 |
 
 ## 參與貢獻

@@ -11,6 +11,7 @@ from any project.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -67,7 +68,7 @@ def _pkg_dir() -> Path:
 
 def skills_dir() -> Path:
     """Return the directory holding the bundled skill folders."""
-    for cand in (_pkg_dir() / "_data" / "skills", _pkg_dir().parent / ".skills"):
+    for cand in (_pkg_dir() / "_data" / "skills", _pkg_dir().parent / "skills"):
         if cand.is_dir():
             return cand
     raise FileNotFoundError(
@@ -369,7 +370,7 @@ def resolve_vault_path(cli_vault: str | None) -> str:
     return existing
 
 
-def write_config(vault_path: str) -> None:
+def write_config(vault_path: str, *, quiet: bool = False) -> None:
     """Write the setup-managed keys, preserving everything else in the file.
 
     Only ``OBSIDIAN_VAULT_PATH``, ``OBSIDIAN_WIKI_REPO`` and
@@ -409,7 +410,8 @@ def write_config(vault_path: str) -> None:
             out.append(f'{key}="{value}"')
 
     GLOBAL_CONFIG.write_text("\n".join(out) + "\n", encoding="utf-8")
-    print(f"✅  Global config written to {GLOBAL_CONFIG}")
+    if not quiet:
+        print(f"✅  Global config written to {GLOBAL_CONFIG}")
 
 
 def ensure_global_writing_profile() -> Path:
@@ -435,6 +437,48 @@ VAULT_SUBDIRS = (
     "_meta",
     ".obsidian",
 )
+
+
+#: One color per category, shared by the graph view and the file explorer so a
+#: new vault looks organised the first time it is opened in Obsidian.
+CATEGORY_COLORS = {
+    "concepts": "#4f8ef7",
+    "entities": "#f2a541",
+    "skills": "#3cc48a",
+    "references": "#9b8cf2",
+    "synthesis": "#ef5d7a",
+    "journal": "#7fb8c9",
+    "projects": "#c9a227",
+}
+FOLDER_COLORS_SNIPPET = "obsidian-wiki-folders"
+
+
+def _folder_colors_css() -> str:
+    rules = "\n".join(
+        f'.nav-folder-title[data-path^="{name}"] {{ color: {color}; }}'
+        for name, color in CATEGORY_COLORS.items()
+    )
+    return (
+        "/* Written by obsidian-wiki setup: one color per wiki category, matching the graph view. */\n"
+        f"{rules}\n"
+        ".nav-folder-title[data-path^=\"_\"] { opacity: 0.55; }\n"
+    )
+
+
+def _graph_settings() -> dict:
+    return {
+        # Bookkeeping and staging folders are not knowledge; keep them out of the graph.
+        "search": "-path:_raw -path:_archives -path:_staging -path:_meta -path:_readouts "
+                  "-file:index -file:log -file:hot",
+        "showTags": False,
+        "showOrphans": True,
+        "showArrow": True,
+        "hideUnresolved": True,
+        "colorGroups": [
+            {"query": f"path:{name}", "color": {"a": 1, "rgb": int(color[1:], 16)}}
+            for name, color in CATEGORY_COLORS.items()
+        ],
+    }
 
 
 def scaffold_vault(vault_path: Path, *, timezone_name: str = "") -> bool:
@@ -508,8 +552,9 @@ def scaffold_vault(vault_path: Path, *, timezone_name: str = "") -> bool:
             encoding="utf-8",
         )
 
-    # The owner profile and todo index are part of the memory surface: seed
-    # them empty so they are discoverable in Obsidian before the first write.
+    # The owner profile, todo index and approved facts are part of the memory
+    # surface: seed them empty so they are discoverable in Obsidian before the first write.
+    from obsidian_wiki.facts import FACTS_REL, render_facts
     from obsidian_wiki.memory import (
         PROFILE_REL,
         TODOS_REL,
@@ -517,11 +562,21 @@ def scaffold_vault(vault_path: Path, *, timezone_name: str = "") -> bool:
         render_todos,
     )
 
-    for relative, render in ((PROFILE_REL, render_profile), (TODOS_REL, render_todos)):
+    for relative, render in (
+        (PROFILE_REL, render_profile), (TODOS_REL, render_todos), (FACTS_REL, render_facts),
+    ):
         target = vault_path / relative
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(render([]), encoding="utf-8")
+    # The voice file is the owner's to write: seed the template once, never touch it again.
+    from obsidian_wiki.voice import TEMPLATE as VOICE_TEMPLATE, VOICE_REL
+
+    voice_file = vault_path / VOICE_REL
+    if not voice_file.exists():
+        voice_file.parent.mkdir(parents=True, exist_ok=True)
+        voice_file.write_text(VOICE_TEMPLATE.format(created=timestamp[:10]), encoding="utf-8")
+
     from obsidian_wiki.memory import is_adopted, mark_adopted
 
     if not is_adopted(vault_path):
@@ -550,10 +605,62 @@ def scaffold_vault(vault_path: Path, *, timezone_name: str = "") -> bool:
     appearance_json = vault_path / ".obsidian" / "appearance.json"
     if not appearance_json.exists():
         appearance_json.write_text(
-            json.dumps({"baseFontSize": 16}, indent=2) + "\n", encoding="utf-8"
+            json.dumps(
+                {"baseFontSize": 16, "enabledCssSnippets": [FOLDER_COLORS_SNIPPET]}, indent=2
+            )
+            + "\n",
+            encoding="utf-8",
         )
 
+    snippet = vault_path / ".obsidian" / "snippets" / f"{FOLDER_COLORS_SNIPPET}.css"
+    if not snippet.exists():
+        snippet.parent.mkdir(parents=True, exist_ok=True)
+        snippet.write_text(_folder_colors_css(), encoding="utf-8")
+
+    graph_json = vault_path / ".obsidian" / "graph.json"
+    if not graph_json.exists():
+        graph_json.write_text(json.dumps(_graph_settings(), indent=2) + "\n", encoding="utf-8")
+
     return created
+
+
+UPDATE_CHECK_CACHE = GLOBAL_CONFIG_DIR / "update-check.json"
+
+
+def _update_notice() -> str:
+    from obsidian_wiki import update_check
+
+    return update_check.notice(__version__, UPDATE_CHECK_CACHE)
+
+
+def cmd_update_check(args: argparse.Namespace) -> int:
+    line = _update_notice()
+    if line:
+        print(line)
+    return 0
+
+
+def _refresh_installed_skills() -> int:
+    """Re-install skills into every agent dir that setup already populated.
+
+    Only directories that already hold at least one of our managed skills are
+    touched, in the mode (symlink or copy) they were installed with, so an
+    upgrade picks up new skills without spreading into agents the user never
+    set up. Returns the number of agent dirs refreshed.
+    """
+    bundled = set(list_skills())
+    refreshed = 0
+    for rel, label, subset in GLOBAL_AGENT_DIRS:
+        target = HOME / rel
+        if not target.is_dir():
+            continue
+        ours = [p for p in target.iterdir() if p.name in bundled and (p / "SKILL.md").exists()]
+        if not ours:
+            continue
+        mode = "symlink" if any(_is_link_or_junction(p) for p in ours) else "copy"
+        install_skills(target, label, subset=subset, mode=mode, quiet=True)
+        refreshed += 1
+    return refreshed
 
 
 def _check_stale() -> None:
@@ -568,11 +675,25 @@ def _check_stale() -> None:
 
     setup_version = _read_config_value("OBSIDIAN_WIKI_VERSION")
     if setup_version and setup_version != __version__:
-        print(
-            f"⚠️  obsidian-wiki upgraded {setup_version} → {__version__} but setup hasn't been re-run.\n"
-            f"   New skills won't be available until you run: obsidian-wiki setup",
-            file=sys.stderr,
-        )
+        try:
+            # Everything here goes to stderr: the command that triggered the
+            # check may be printing JSON on stdout.
+            with contextlib.redirect_stdout(sys.stderr):
+                refreshed = _refresh_installed_skills()
+                write_config(_read_config_value("OBSIDIAN_VAULT_PATH"), quiet=True)
+        except Exception as exc:  # never fail the user's command over this
+            print(
+                f"⚠️  obsidian-wiki upgraded {setup_version} → {__version__} but the skills "
+                f"could not be refreshed ({exc}).\n   Run: obsidian-wiki setup",
+                file=sys.stderr,
+            )
+            return
+        if refreshed:
+            print(
+                f"✅  obsidian-wiki upgraded {setup_version} → {__version__}: "
+                f"refreshed skills in {refreshed} agent dir(s).",
+                file=sys.stderr,
+            )
         return
 
     # Even if the version matches, check that ~/.claude/skills has the full set.
@@ -626,7 +747,7 @@ def _required_vault_paths(vault: Path) -> list[Path]:
 
 def _doctor_project_check(project_dir: Path) -> dict[str, str]:
     required = [project_dir / "AGENTS.md", *[project_dir / dest for _src, dest in BOOTSTRAP_FILES[1:]]]
-    missing = [str(path.relative_to(project_dir)) for path in required if not path.exists()]
+    missing = [path.relative_to(project_dir).as_posix() for path in required if not path.exists()]
     if missing:
         return {
             "status": "warn",
@@ -841,7 +962,7 @@ def run_doctor(*, vault_override: str | None = None, project_dir: str | None = N
     if vault is not None:
         if vault.is_dir():
             _doctor_add(checks, name="vault-path", status="pass", detail="vault directory exists", hint="")
-            missing_core = [str(path.relative_to(vault)) for path in _required_vault_paths(vault) if not path.exists()]
+            missing_core = [path.relative_to(vault).as_posix() for path in _required_vault_paths(vault) if not path.exists()]
             if missing_core:
                 _doctor_add(
                     checks,
@@ -914,7 +1035,9 @@ def run_doctor(*, vault_override: str | None = None, project_dir: str | None = N
 
                 entries = _hk.status()
                 reach = _hk.reachability()
-                unregistered = [e.script for e in entries if not e.registered]
+                unregistered = [
+                    e.script for e in entries if not e.registered and e.event not in _hk.OPT_IN
+                ]
                 if unregistered:
                     # The hooks are optional, so an install that never asked
                     # for them is not misconfigured — but it also has no
@@ -934,12 +1057,33 @@ def run_doctor(*, vault_override: str | None = None, project_dir: str | None = N
                 else:
                     _doctor_add(
                         checks, name="session-hooks", status="pass",
-                        detail="SessionStart and Stop hooks registered and reachable", hint="",
+                        detail="session hooks registered and reachable", hint="",
                     )
             except Exception as exc:
                 _doctor_add(
                     checks, name="session-hooks", status="warn",
                     detail=f"could not inspect hooks: {exc}", hint="run: obsidian-wiki hooks status",
+                )
+
+            # What the SessionStart hook costs every session, so a growing
+            # profile or thread list shows up before it crowds the context.
+            try:
+                recap_words = int(os.environ.get("WIKI_RECAP_MAX_WORDS") or 350)
+                recap = _mem.build_recap(vault, max_words=recap_words)
+                # ponytail: chars/4 token estimate, no tokenizer dependency.
+                tokens = len(recap) // 4
+                _doctor_add(
+                    checks, name="session-context", status="info",
+                    detail=f"SessionStart injects ~{tokens} tokens "
+                           f"({len(recap.split())}/{recap_words} words) of vault memory",
+                    hint="trim with: obsidian-wiki memory profile forget / memory todo prune"
+                         if len(recap.split()) >= recap_words * 0.9 else "",
+                )
+            except Exception as exc:
+                _doctor_add(
+                    checks, name="session-context", status="warn",
+                    detail=f"could not render the session recap: {exc}",
+                    hint="run: obsidian-wiki memory recap",
                 )
 
             manifest_path = vault / ".manifest.json"
@@ -1133,6 +1277,10 @@ def _maybe_set_timezone(vault_dir: Path, timezone_arg: str | None, vault_created
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
+    vault_only = getattr(args, "vault_only", False)
+    if vault_only and (args.project is not None or args.project_only or args.remote):
+        print("error: --vault-only cannot be combined with --project, --project-only or --remote", file=sys.stderr)
+        return 1
     mode = "copy" if args.copy else "symlink"
     if getattr(args, "timezone", None):
         from obsidian_wiki import clock
@@ -1161,7 +1309,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
             print(f"✅  Vault verified at {vault_dir}")
         _maybe_set_timezone(vault_dir, getattr(args, "timezone", None), vault_created)
 
-    if not args.project_only:
+    if not args.project_only and not vault_only:
         print()
         install_global_skills(mode)
 
@@ -1170,15 +1318,15 @@ def cmd_setup(args: argparse.Namespace) -> int:
         install_project(project_dir, mode)
 
     sync_configured = False
-    if vault_path and Path(vault_path).expanduser().is_dir():
+    if not vault_only and vault_path and Path(vault_path).expanduser().is_dir():
         sync_configured = _maybe_configure_sync(Path(vault_path).expanduser(), args.remote)
 
     # Register the session hooks here rather than as a separate step someone
     # has to know about. Without them the vault, the CLI and the MCP tools all
     # work, but no memory is injected at session start — which is the whole
     # point. Opt out with --no-hooks.
-    hooks_line = "skipped (--no-hooks)"
-    if not args.no_hooks:
+    hooks_line = "skipped (--vault-only)" if vault_only else "skipped (--no-hooks)"
+    if not args.no_hooks and not vault_only:
         try:
             from obsidian_wiki import hooks as _hooks
 
@@ -1192,10 +1340,12 @@ def cmd_setup(args: argparse.Namespace) -> int:
         except Exception as exc:  # never fail setup over an optional extra
             hooks_line = f"could not register ({exc}) — run `obsidian-wiki hooks install`"
 
-    n = len(list_skills())
     print("\n───────────────────────────────────────────────────")
     print(" Setup complete!\n")
-    print(f" Skills installed: {n}  (mode: {'copy' if _SYMLINK_FALLBACK else mode})")
+    if vault_only:
+        print(" Skills installed: skipped (--vault-only)")
+    else:
+        print(f" Skills installed: {len(list_skills())}  (mode: {'copy' if _SYMLINK_FALLBACK else mode})")
     if vault_path:
         print(f" Vault:            {vault_path}")
     print(f" Writing profile:  {writing_profile.resolve()}")
@@ -1232,6 +1382,18 @@ def cmd_sync_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_undo(args: argparse.Namespace) -> int:
+    from obsidian_wiki.sync import run_undo
+
+    vault_str = resolve_vault_path(args.vault)
+    if not vault_str:
+        print("error: no vault configured — pass --vault or run `obsidian-wiki setup` first", file=sys.stderr)
+        return 1
+    code, message = run_undo(Path(vault_str).expanduser(), pending=args.pending)
+    print(message)
+    return code
+
+
 def cmd_sync(args: argparse.Namespace) -> int:
     from obsidian_wiki.sync import run_sync
 
@@ -1244,6 +1406,41 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return code
 
 
+def _add_decision_flags(parser: argparse.ArgumentParser) -> None:
+    """The opt-in decision layer's flags (see docs/decisions.md). Off unless asked."""
+    group = parser.add_argument_group("decision layer (optional, off by default)")
+    toggle = group.add_mutually_exclusive_group()
+    toggle.add_argument("--decide", dest="decide", action="store_const", const=True, default=None,
+                        help="hand small judgments to the decision backend (needs TYPESAFE_API_KEY); "
+                             "also enabled by OBSIDIAN_WIKI_DECISIONS=typesafe")
+    toggle.add_argument("--no-decide", dest="decide", action="store_const", const=False,
+                        help="force the decision layer off even when the env enables it")
+    group.add_argument("--decide-act", type=float, metavar="P",
+                       help="confidence at or above which a decision is acted on (default 0.9)")
+    group.add_argument("--decide-confirm", type=float, metavar="P",
+                       help="confidence at or above which a decision is flagged to confirm (default 0.5)")
+    group.add_argument("--decide-timeout", type=float, metavar="S", help="seconds per backend call (default 5)")
+    group.add_argument("--decide-model", metavar="ID", help="model id (default jev-1.14.0)")
+    group.add_argument("--no-order-check", dest="order_check", action="store_false", default=True,
+                       help="ask each choice once instead of twice with the options reversed")
+
+
+def _decision_config(args: argparse.Namespace):
+    from obsidian_wiki.decisions import DecisionConfig
+
+    cfg = DecisionConfig.from_env(
+        enabled=getattr(args, "decide", None),
+        act=getattr(args, "decide_act", None),
+        confirm=getattr(args, "decide_confirm", None),
+        timeout=getattr(args, "decide_timeout", None),
+        model=getattr(args, "decide_model", None),
+        order_check=getattr(args, "order_check", True),
+    )
+    for warning in cfg.warnings:
+        print(f"warning: decision layer: {warning}", file=sys.stderr)
+    return cfg
+
+
 def cmd_graph_query(args: argparse.Namespace) -> int:
     from obsidian_wiki.graphrag import query
     vault = Path(args.vault).expanduser().resolve()
@@ -1251,14 +1448,34 @@ def cmd_graph_query(args: argparse.Namespace) -> int:
         print(f"error: vault not found: {vault}", file=sys.stderr)
         return 1
     try:
-        result = query(
-            vault,
-            args.question,
-            top_n=args.top,
-            max_should_read=args.max_read,
-            as_of=args.as_of,
-            include_historical=args.include_historical,
-        )
+        cfg = _decision_config(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        if cfg.enabled:
+            from obsidian_wiki.decisions import gated_query
+
+            result = gated_query(
+                vault,
+                args.question,
+                cfg,
+                top_n=args.top,
+                max_should_read=args.max_read,
+                as_of=args.as_of,
+                include_historical=args.include_historical,
+                path_prefix=args.path_prefix,
+            )
+        else:
+            result = query(
+                vault,
+                args.question,
+                top_n=args.top,
+                max_should_read=args.max_read,
+                as_of=args.as_of,
+                include_historical=args.include_historical,
+                path_prefix=args.path_prefix,
+            )
     except ValueError as exc:
         print(f"error: --as-of {args.as_of!r} is not a date: {exc}", file=sys.stderr)
         return 1
@@ -1266,6 +1483,60 @@ def cmd_graph_query(args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2))
     else:
         print(json.dumps(result))
+    return 0
+
+
+def _print_json(result: dict, pretty: bool) -> None:
+    print(json.dumps(result, indent=2 if pretty else None, ensure_ascii=False))
+
+
+def cmd_decide(args: argparse.Namespace) -> int:
+    handler = getattr(args, "decide_func", None)
+    if handler is None:
+        print("error: use decide status, decide triage or decide contradictions", file=sys.stderr)
+        return 2
+    try:
+        cfg = _decision_config(args)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    return handler(args, cfg)
+
+
+def cmd_decide_status(args: argparse.Namespace, cfg) -> int:
+    from obsidian_wiki.decisions import status
+
+    _print_json(status(cfg), args.pretty)
+    return 0
+
+
+def cmd_decide_triage(args: argparse.Namespace, cfg) -> int:
+    from obsidian_wiki.decisions import triage_source
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    source = Path(args.source).expanduser()
+    if not source.is_file():
+        print(f"error: source not found: {source}", file=sys.stderr)
+        return 1
+    result = triage_source(vault, source, cfg, top_n=args.top, max_source_chars=args.max_source_chars)
+    _print_json(result, args.pretty)
+    return 0
+
+
+def cmd_decide_contradictions(args: argparse.Namespace, cfg) -> int:
+    from obsidian_wiki.decisions import contradiction_screen, find_section_pairs
+
+    vault = _resolve_command_vault(args.vault)
+    if vault is None:
+        return 1
+    found = find_section_pairs(vault, entity=args.entity, max_pairs=args.max_pairs,
+                               max_section_chars=args.max_section_chars)
+    result = contradiction_screen(found["pairs"], cfg, max_section_chars=args.max_section_chars)
+    result["truncated"] = found["truncated"]
+    result["entities"] = found["entities"]
+    _print_json(result, args.pretty)
     return 0
 
 
@@ -1298,7 +1569,10 @@ def cmd_graph_analyse(args: argparse.Namespace) -> int:
         print(f"error: vault not found: {vault}", file=sys.stderr)
         return 1
 
-    if args.path or args.around:
+    if args.links:
+        from obsidian_wiki.link_provenance import link_provenance, summarize
+        result = summarize(link_provenance(vault), args.links)
+    elif args.path or args.around:
         # Query modes: no full analysis, just the graph walk.
         outgoing, _ = ga.parse_vault_graph(vault)
         if args.path:
@@ -1526,6 +1800,46 @@ def cmd_cache_check(args: argparse.Namespace) -> int:
     else:
         print(json.dumps(result))
     return 0
+
+
+def cmd_transcript(args: argparse.Namespace) -> int:
+    """Normalise a meeting or voice-note transcript into condensed markdown or JSON."""
+    from obsidian_wiki.transcript import parse_transcript, render_condensed
+
+    if args.file == "-":
+        text, name = sys.stdin.read(), ""
+    else:
+        path = Path(args.file).expanduser()
+        if not path.is_file():
+            print(f"error: file not found: {args.file}", file=sys.stderr)
+            return 1
+        text, name = path.read_text(encoding="utf-8", errors="replace"), path.name
+    transcript = parse_transcript(text, name=name)
+    if not transcript.turns:
+        print("error: no transcript text found", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(transcript.as_dict(), indent=2 if args.pretty else None))
+    else:
+        sys.stdout.write(render_condensed(transcript, fillers=args.keep_fillers))
+    return 0
+
+
+def cmd_ingest_guard(args: argparse.Namespace) -> int:
+    from obsidian_wiki.batch import discover_sources
+    from obsidian_wiki.ingest_guard import guard_sources
+    vault = Path(args.vault).expanduser().resolve()
+    sources: list[Path] = []
+    for raw in args.sources:
+        source = _resolve_source_arg(vault, raw)
+        if source.is_dir():
+            sources.extend(Path(item["path"]) for item in discover_sources(source, vault=vault))
+        else:
+            sources.append(source)
+    result = guard_sources(vault, sources)
+    print(json.dumps(result, indent=2) if args.pretty else json.dumps(result))
+    # Exit 2 when any source is blocked, so the ingest skill can stop on it.
+    return 2 if result["blocked"] else 0
 
 
 def cmd_projects_check(args: argparse.Namespace) -> int:
@@ -2099,39 +2413,49 @@ _CODE_UNDERSTANDING_KEYS = ("CODE_UNDERSTANDING_BACKEND", "CODE_UNDERSTANDING_CO
 def _resolve_code_understanding_settings(project: Path) -> tuple[str, str | None]:
     """Resolve (backend, bin_path) for code-understanding.
 
-    Precedence: os.environ (empty = unset) > nearest walk-up project .env
-    (project dir to HOME, stopping at the first .env setting a
-    CODE_UNDERSTANDING key) > global config > defaults ("auto", None).
-    Mirrors the OBSIDIAN_VAULT_PATH resolution used by the schema/context-pack
-    commands.
+    Backend precedence: os.environ (empty = unset) > nearest walk-up project
+    .env (project dir to HOME, stopping at the first .env setting a
+    CODE_UNDERSTANDING key) > global config > "auto".
+
+    The codegraph binary is an executable, so it is only taken from places the
+    user controls: os.environ or the global config. A project ``.env`` is part
+    of the analysed repository and may have been written by someone else, so
+    its CODE_UNDERSTANDING_CODEGRAPH_BIN is ignored (GHSA-334c-x34r-49fv).
+    A relative bin path is anchored to the caller's working directory, never to
+    the analysed project.
     """
     backend = os.environ.get("CODE_UNDERSTANDING_BACKEND") or ""
     bin_path = os.environ.get("CODE_UNDERSTANDING_CODEGRAPH_BIN") or ""
     if not backend or not bin_path:
-        current = Path(project).resolve()
-        home = HOME.resolve()
-        local: dict[str, str] = {}
-        while True:
-            candidate = _read_config_file(current / ".env")
-            if any(key in candidate for key in _CODE_UNDERSTANDING_KEYS):
-                local = candidate
-                break
-            if current == home or current.parent == current:
-                break
-            current = current.parent
         global_config = _read_config()
         if not backend:
+            current = Path(project).resolve()
+            home = HOME.resolve()
+            local: dict[str, str] = {}
+            while True:
+                candidate = _read_config_file(current / ".env")
+                if any(key in candidate for key in _CODE_UNDERSTANDING_KEYS):
+                    local = candidate
+                    break
+                if current == home or current.parent == current:
+                    break
+                current = current.parent
             backend = (
                 local.get("CODE_UNDERSTANDING_BACKEND")
                 or global_config.get("CODE_UNDERSTANDING_BACKEND")
                 or "auto"
             )
         if not bin_path:
-            bin_path = (
-                local.get("CODE_UNDERSTANDING_CODEGRAPH_BIN")
-                or global_config.get("CODE_UNDERSTANDING_CODEGRAPH_BIN")
-                or ""
-            )
+            bin_path = global_config.get("CODE_UNDERSTANDING_CODEGRAPH_BIN") or ""
+    if bin_path:
+        candidate_bin = Path(bin_path).expanduser()
+        # A bare command name is looked up on PATH by subprocess; anything with a
+        # directory part is pinned to an absolute path so it can't be resolved
+        # against the analysed project's directory (the subprocess cwd).
+        if not candidate_bin.is_absolute() and (os.sep in bin_path or (os.altsep and os.altsep in bin_path)):
+            candidate_bin = Path(os.getcwd()) / candidate_bin
+        if candidate_bin.is_absolute():
+            bin_path = str(candidate_bin)
     return backend, bin_path or None
 
 
@@ -2162,6 +2486,7 @@ def cmd_trust_record(args: argparse.Namespace) -> int:
     try:
         if args.all:
             removed_not_applicable: list[str] = []
+            removed_ignored = 0
             if path.is_file():
                 previous = check_trust_ledger(
                     vault,
@@ -2176,6 +2501,7 @@ def cmd_trust_record(args: argparse.Namespace) -> int:
                     if item.get("reason")
                     == "confidence_not_applicable_but_ledger_entry_exists"
                 )
+                removed_ignored = previous["ignored_entries"]
             ledger = build_trust_ledger(
                 vault,
                 reviewed_at=args.reviewed_at,
@@ -2183,6 +2509,7 @@ def cmd_trust_record(args: argparse.Namespace) -> int:
                 required_trust_keys=schema["required_trust_fields"],
             )
             ledger["removed_not_applicable"] = removed_not_applicable
+            ledger["removed_ignored"] = removed_ignored
             recorded_pages = len(ledger["pages"])
         else:
             ledger = update_trust_ledger(
@@ -2207,6 +2534,7 @@ def cmd_trust_record(args: argparse.Namespace) -> int:
         "recorded_pages": recorded_pages,
         "not_applicable_pages": list(ledger.get("not_applicable", [])),
         "removed_not_applicable": list(ledger.get("removed_not_applicable", [])),
+        "removed_ignored": ledger["removed_ignored"],
         "reviewed_at": args.reviewed_at,
         "method": ledger["method"],
         "schema": {
@@ -2238,6 +2566,8 @@ def cmd_trust_record(args: argparse.Namespace) -> int:
                 f"base_confidence is not applicable: {removed}",
                 file=sys.stderr,
             )
+        if result["removed_ignored"]:
+            print(f"ignored ledger entries removed: {result['removed_ignored']}")
     return 0
 
 
@@ -2285,6 +2615,9 @@ def _print_query(result: dict[str, object]) -> None:
             f"excluded {temporal['excluded_historical']} historical page(s) "
             "— --include-historical or --as-of DATE to see them"
         )
+    scope = result.get("scope") or {}
+    if scope.get("path_prefix"):
+        print(f"scope: {scope['path_prefix']}/ ({scope['searched']} of {scope['indexed']} pages)")
     candidates = result.get("candidates", [])
     if candidates:
         print("candidates:")
@@ -2327,6 +2660,7 @@ def cmd_query(args: argparse.Namespace) -> int:
             max_should_read=args.max_read,
             as_of=args.as_of,
             include_historical=args.include_historical,
+            path_prefix=args.path_prefix,
         )
     except ValueError as exc:
         print(f"error: --as-of {args.as_of!r} is not a date: {exc}", file=sys.stderr)
@@ -2338,6 +2672,41 @@ def cmd_query(args: argparse.Namespace) -> int:
             print(json.dumps(result))
     else:
         _print_query(result)
+    return 0
+
+
+def cmd_playbooks(args: argparse.Namespace) -> int:
+    """Rank playbooks by the evidence written since --since. Read-only."""
+    from obsidian_wiki.context_pack import ContextError
+    from obsidian_wiki.playbooks import parse_since, playbook_evidence, today_in
+
+    context = _resolve_schema_command_context(args.vault)
+    if context is None:
+        return 1
+    vault = context[0]
+    try:
+        since = parse_since(args.since, today=today_in(vault))
+        result = playbook_evidence(vault, since=since, limit=args.limit, playbook=args.playbook or "")
+    except (ValueError, ContextError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(result, indent=2 if args.pretty else None))
+        return 0
+    print(f"since {result['since']}: {result['recent_pages']} page(s) changed, "
+          f"{result['playbooks_total']} playbook(s) in the vault")
+    if not result["playbooks"]:
+        print("no playbook has new evidence in this window")
+    for book in result["playbooks"]:
+        flag = "  (playbook itself updated)" if book["updated_in_window"] else ""
+        print(f"\n{book['playbook']}  score {book['score']}{flag}")
+        for item in book["evidence"]:
+            print(f"  + {item['path']}  [{'; '.join(item['reasons'])}]")
+        more = book["evidence_total"] - len(book["evidence"])
+        if more > 0:
+            print(f"  ... {more} more")
+        for line in book["log"]:
+            print(f"  log: {line.lstrip('- ')}")
     return 0
 
 
@@ -2390,6 +2759,50 @@ def cmd_eval(args: argparse.Namespace) -> int:
         print(json.dumps(report, indent=2 if args.pretty else None))
     else:
         print(render_text(report, verbose=args.verbose), end="")
+    return 1 if report["status"] == "fail" else 0
+
+
+def cmd_eval_answers(args: argparse.Namespace) -> int:
+    """Score model answers against _meta/answers.jsonl and rank the runs."""
+    from obsidian_wiki import answer_eval as ae
+
+    if args.gold:
+        gold = Path(args.gold).expanduser()
+    else:
+        context = _resolve_schema_command_context(args.vault)
+        if context is None:
+            return 1
+        gold = ae.default_gold_path(context[0])
+    if not gold.is_file():
+        print(
+            f"error: no answer gold set at {gold}\n"
+            "       write one (JSONL: {\"q\": ..., \"must_include\": [...], \"cite\": [...]}) or pass --gold",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        cases = ae.load_gold(gold)
+        if args.questions:
+            for question in ae.questions(cases):
+                print(json.dumps({"q": question}) if args.json else question)
+            return 0
+        if not args.answers:
+            print("error: pass --answers RUN.jsonl (repeatable), or --questions to list the questions", file=sys.stderr)
+            return 1
+        runs = []
+        for spec in args.answers:
+            name, _, raw_path = spec.rpartition("=") if "=" in spec else ("", "", spec)
+            path = Path(raw_path).expanduser()
+            runs.append(ae.load_answers(path, model=name.strip()))
+        report = ae.compare(cases, runs, min_pass=args.min_pass)
+    except ae.AnswerEvalError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    report["gold"] = str(gold)
+    if args.json:
+        print(json.dumps(report, indent=2 if args.pretty else None))
+    else:
+        print(ae.render_text(report, verbose=args.verbose), end="")
     return 1 if report["status"] == "fail" else 0
 
 
@@ -2473,6 +2886,59 @@ def _timezone_report(plan: dict, *, verbose: bool, applied: bool) -> list:
     return lines
 
 
+def cmd_voice(args: argparse.Namespace) -> int:
+    """Show the owner's voice file, or check a draft against its "Never use" list.
+
+    `check` exits 2 when a banned word or phrase appears, so a drafting skill
+    can stop and rewrite before the owner sees it.
+    """
+    from obsidian_wiki import voice as vc
+
+    context = _resolve_schema_command_context(args.vault)
+    if context is None:
+        return 1
+    vault = context[0]
+
+    if args.voice_action == "show":
+        voice = vc.load_voice(vault)
+        if args.json:
+            print(json.dumps(voice.as_dict(), indent=2 if args.pretty else None))
+            return 0
+        if not vc.voice_path(vault).is_file():
+            print(f"no voice file at {vc.VOICE_REL}; `obsidian-wiki setup` seeds one")
+            return 0
+        print(f"never use ({len(voice.banned)}): " + (", ".join(
+            b.phrase + (f" -> {b.replacement}" if b.replacement else "") for b in voice.banned
+        ) or "-"))
+        print(f"posts I love: {len(voice.love)}")
+        print(f"posts I hate: {len(voice.hate)}")
+        return 0
+
+    if args.target is None:
+        print("error: voice check FILE (or - for stdin)", file=sys.stderr)
+        return 1
+    if args.target == "-":
+        text = sys.stdin.read()
+    else:
+        path = Path(args.target).expanduser()
+        if not path.is_file():
+            print(f"error: file not found: {args.target}", file=sys.stderr)
+            return 1
+        text = path.read_text(encoding="utf-8")
+    result = vc.check_file(vault, text)
+    if args.json:
+        print(json.dumps(result, indent=2 if args.pretty else None))
+    else:
+        for finding in result["findings"]:
+            hint = f" (try: {finding['replacement']})" if finding.get("replacement") else ""
+            print(f"line {finding['line']}:{finding['column']}: {finding['match']!r} is on the never-use list{hint}")
+        if not result["banned"]:
+            print(f"note: no never-use entries in {vc.VOICE_REL}")
+        elif not result["findings"]:
+            print("no banned words or phrases")
+    return 2 if result["findings"] else 0
+
+
 def cmd_memory(args: argparse.Namespace) -> int:
     """Maintain the vault memory surface: log, index, hot cache, profile, todos.
 
@@ -2500,6 +2966,10 @@ def cmd_memory(args: argparse.Namespace) -> int:
 
     try:
         action = args.memory_action
+        if args.operation_id and action != "sync":
+            raise ValueError("--operation-id is supported only by memory sync")
+        if args.expect_takeaways_sha256 and action not in ("hot", "sync"):
+            raise ValueError("--expect-takeaways-sha256 is supported only by memory hot/sync")
 
         if action == "status":
             status = mem.memory_status(vault)
@@ -2605,6 +3075,7 @@ def cmd_memory(args: argparse.Namespace) -> int:
                 vault,
                 write=not args.check,
                 takeaways=_memory_takeaways(args.takeaways),
+                expected_takeaways_sha256=args.expect_takeaways_sha256,
                 link_format=link_format,
                 max_words=args.max_words,
             )
@@ -2643,28 +3114,17 @@ def cmd_memory(args: argparse.Namespace) -> int:
             verb, fields = _verb_and_fields(rest, args.verb, args.field)
             index = hot = None
             skipped = ""
-            with mem.memory_lock(vault):
-                line = mem.append_log(vault, verb, fields, lock=False) if verb else ""
-                try:
-                    index = mem.rebuild_index(vault, link_format=link_format, lock=False)
-                    hot = mem.rebuild_hot(
-                        vault,
-                        lock=False,
-                        takeaways=_memory_takeaways(args.takeaways),
-                        link_format=link_format,
-                        max_words=args.max_words,
-                    )
-                except mem.MemoryError_ as exc:
-                    # An unmigrated vault must not fail the whole ingest: the
-                    # log line already landed and is append-only. Say so loudly
-                    # instead, so it is not silently skipped forever.
-                    if exc.code != "unmigrated":
-                        raise
-                    skipped = str(exc)
+            synced = mem.sync_memory(
+                vault, verb, fields, takeaways=_memory_takeaways(args.takeaways),
+                expected_takeaways_sha256=args.expect_takeaways_sha256,
+                link_format=link_format, max_words=args.max_words, operation_id=args.operation_id, check=args.check,
+            )
+            line, index, hot, skipped = (synced[k] for k in ("line", "index", "hot", "skipped"))
             if skipped:
                 print(f"warning: index.md and hot.md not updated — {skipped}", file=sys.stderr)
             payload = {
                 "log_line": line,
+                "already_applied": synced["already_applied"],
                 "skipped": skipped,
                 "index": None if index is None else {
                     "total": index.total, "added": list(index.added), "removed": list(index.removed),
@@ -2675,6 +3135,8 @@ def cmd_memory(args: argparse.Namespace) -> int:
             if index is not None and hot is not None:
                 lines.append(f"index: {index.total} page(s), +{len(index.added)} / -{len(index.removed)}")
                 lines.append(f"hot:   {hot.words} words" + (" (trimmed)" if hot.trimmed else ""))
+            elif synced["already_applied"]:
+                lines.append("memory operation already applied; no writes")
             else:
                 lines.append("index/hot: skipped (run `obsidian-wiki memory migrate`)")
             return emit(payload, lines)
@@ -2685,7 +3147,12 @@ def cmd_memory(args: argparse.Namespace) -> int:
                 facts = mem.load_profile(vault)
                 return emit(
                     {"facts": [f.__dict__ for f in facts]},
-                    [f"{f.key}: {f.value}  ({f.confidence:.2f}, {f.source}, {f.updated})" for f in facts]
+                    [
+                        f"{f.key}: {f.value}  ({f.confidence:.2f}, {f.source}, {f.updated}"
+                        + (f", until {f.until}{' — expired' if f.is_expired() else ''}" if f.until else "")
+                        + ")"
+                        for f in facts
+                    ]
                     or ["no profile facts recorded"],
                 )
             if sub_action == "set":
@@ -2694,7 +3161,7 @@ def cmd_memory(args: argparse.Namespace) -> int:
                     return 1
                 fact = mem.set_fact(
                     vault, rest[1], " ".join(rest[2:]),
-                    confidence=args.confidence, source=args.source,
+                    confidence=args.confidence, source=args.source, until=args.until or "",
                 )
                 return emit({"fact": fact.__dict__}, [f"set {fact.key}: {fact.value} ({fact.confidence:.2f})"])
             if sub_action == "forget":
@@ -2751,6 +3218,244 @@ def cmd_memory(args: argparse.Namespace) -> int:
         return 1
 
 
+def cmd_facts(args: argparse.Namespace) -> int:
+    """Maintain `_meta/facts.md` and check drafts against it.
+
+    `check` exits 2 when a draft has a claim-shaped sentence no approved fact
+    backs, so a writing skill (or CI) can stop on it.
+    """
+    from obsidian_wiki import facts as fx
+    from obsidian_wiki.memory import MemoryError_
+
+    context = _resolve_schema_command_context(args.vault)
+    if context is None:
+        return 1
+    vault = context[0]
+
+    def emit(payload: dict, lines: list) -> None:
+        if args.json:
+            print(json.dumps(payload, indent=2 if args.pretty else None))
+        else:
+            for line in lines:
+                print(line)
+
+    try:
+        action = args.facts_action
+        if action == "list":
+            claims = fx.load_facts(vault)
+            shown = [c for c in claims if args.all or c.approved]
+            emit(
+                {"facts": [dict(c.__dict__, stale=c.is_stale(days=args.stale_days)) for c in shown]},
+                [
+                    f"[{c.status:8}] {c.id:4} {c.text}  ({c.source}, as of {c.as_of or '?'})"
+                    + ("  STALE" if c.is_stale(days=args.stale_days) else "")
+                    for c in shown
+                ] or ["no approved facts recorded"],
+            )
+            return 0
+        if action == "add":
+            if not args.args:
+                print("error: facts add CLAIM --source WHERE", file=sys.stderr)
+                return 1
+            claim = fx.add_fact(
+                vault, " ".join(args.args), source=args.source or "", as_of=args.as_of or "", note=args.note or ""
+            )
+            emit({"fact": claim.__dict__}, [f"{claim.id}: {claim.text}"])
+            return 0
+        if action == "retire":
+            if len(args.args) != 1:
+                print("error: facts retire ID [--reason WHY]", file=sys.stderr)
+                return 1
+            claim = fx.retire_fact(vault, args.args[0], reason=args.reason or "")
+            emit({"fact": claim.__dict__}, [f"{claim.id} -> retired"])
+            return 0
+        # check
+        if len(args.args) != 1:
+            print("error: facts check FILE (or - for stdin)", file=sys.stderr)
+            return 1
+        target = args.args[0]
+        if target == "-":
+            text = sys.stdin.read()
+        else:
+            path = Path(target).expanduser()
+            if not path.is_file():
+                print(f"error: file not found: {target}", file=sys.stderr)
+                return 1
+            text = path.read_text(encoding="utf-8")
+        result = fx.check_file(vault, text)
+        lines = []
+        for finding in result["findings"]:
+            if finding["status"] == "retired":
+                why = f"uses retired fact {finding['fact']} ({finding['fact_text']})"
+            else:
+                why = "no approved fact backs: " + ", ".join(finding["missing"])
+            lines.append(f"line {finding['line']}: {finding['text']}\n    {why}")
+        if not result["approved"]:
+            lines.append(f"note: no approved facts in {fx.FACTS_REL}; add some with `obsidian-wiki facts add`")
+        lines.append(
+            f"{result['unsupported']} unsupported, {result['retired']} retired claim(s)"
+            if result["findings"] else "every claim-shaped sentence is backed by an approved fact"
+        )
+        emit(result, lines)
+        return 2 if result["findings"] else 0
+    except MemoryError_ as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_mcp(args: argparse.Namespace) -> int:
+    """Serve the vault's memory tools over stdio, for agents that launch MCP servers."""
+    from obsidian_wiki.client import MemoryError_, resolve_vault
+
+    try:
+        vault = resolve_vault(args.vault)
+    except MemoryError_ as exc:
+        print(f"obsidian-wiki mcp: {exc}", file=sys.stderr)
+        return 1
+    os.environ["OBSIDIAN_VAULT_PATH"] = str(vault)
+    # stdio opens no network listener, so the HTTP server's API key guards nothing here.
+    os.environ["WIKI_ALLOW_ANONYMOUS"] = "1"
+    try:
+        from obsidian_wiki import server
+    except ImportError:
+        print(f"obsidian-wiki mcp needs the server extra: {_server_extra_hint()}", file=sys.stderr)
+        return 1
+    server.mcp.run("stdio")
+    return 0
+
+
+def _server_extra_hint() -> str:
+    """Install command that targets the interpreter running us, not whatever pip is on PATH."""
+    prefix = sys.prefix.replace(os.sep, "/")
+    if "/pipx/venvs/" in prefix:
+        return "pipx install --force 'obsidian-wiki[server]'"
+    if "/uv/tools/" in prefix:
+        return "uv tool install --force 'obsidian-wiki[server]'"
+    return f"{sys.executable} -m pip install 'obsidian-wiki[server]'"
+
+
+def cmd_ui(args: argparse.Namespace) -> int:
+    """Open the vault viewer in a browser, served on loopback only."""
+    from obsidian_wiki.client import MemoryError_, resolve_vault
+
+    try:
+        vault = resolve_vault(args.vault)
+    except MemoryError_ as exc:
+        print(f"obsidian-wiki ui: {exc}", file=sys.stderr)
+        return 1
+    os.environ["OBSIDIAN_VAULT_PATH"] = str(vault)
+    # Loopback is the guard here, so no key is needed unless one is already set.
+    if not os.environ.get("WIKI_API_KEY"):
+        os.environ["WIKI_ALLOW_ANONYMOUS"] = "1"
+    try:
+        import uvicorn
+
+        from obsidian_wiki import server
+    except ImportError as exc:
+        # The extra's mcp dependency only installs on Python >= 3.10, so name what's missing.
+        print(f"obsidian-wiki ui needs the server extra on Python >= 3.10 "
+              f"(missing {exc.name}): {_server_extra_hint()}", file=sys.stderr)
+        return 1
+    url = f"http://127.0.0.1:{args.port}/ui"
+    print(f"obsidian-wiki ui: {vault} -> {url}  (Ctrl-C to stop)", file=sys.stderr)
+    if not args.no_open:
+        import threading
+        import webbrowser
+
+        threading.Timer(1.0, webbrowser.open, [url]).start()
+    uvicorn.run(server.app, host="127.0.0.1", port=args.port, log_level="warning")
+    return 0
+
+
+def cmd_serve(args: argparse.Namespace) -> int:
+    """Run the HTTP + MCP memory server for the resolved vault — the self-hosted mode."""
+    from obsidian_wiki.client import MemoryError_, resolve_vault
+
+    try:
+        vault = resolve_vault(args.vault)
+    except MemoryError_ as exc:
+        print(f"obsidian-wiki serve: {exc}", file=sys.stderr)
+        return 1
+    if not vault.is_dir() and not os.environ.get("WIKI_GIT_REMOTE"):
+        print(f"obsidian-wiki serve: vault not found: {vault}", file=sys.stderr)
+        return 1
+    os.environ["OBSIDIAN_VAULT_PATH"] = str(vault)
+    host = args.host or os.environ.get("WIKI_HOST") or "127.0.0.1"
+    port = args.port or int(os.environ.get("WIKI_PORT") or os.environ.get("PORT") or 8080)
+    # server.py reads WIKI_HOST at import to set MCP's DNS-rebinding guard.
+    os.environ["WIKI_HOST"] = host
+    if args.sync_interval is not None:
+        os.environ["WIKI_GIT_SYNC_INTERVAL"] = str(args.sync_interval)
+    try:
+        from obsidian_wiki import server
+    except ImportError as exc:
+        print(f"obsidian-wiki serve needs the server extra on Python >= 3.10 "
+              f"(missing {exc.name}): {_server_extra_hint()}", file=sys.stderr)
+        return 1
+    except RuntimeError as exc:  # no key configured, or a bad key pair
+        print(f"obsidian-wiki serve: {exc}", file=sys.stderr)
+        return 1
+    loopback = host in ("127.0.0.1", "localhost", "::1")
+    if server.ANONYMOUS and not loopback:
+        print("obsidian-wiki serve: refusing WIKI_ALLOW_ANONYMOUS=1 on a non-loopback "
+              f"interface ({host}) — anyone who can reach it could rewrite the vault", file=sys.stderr)
+        return 1
+    mode = "read-only" if not server.API_KEY and not server.ANONYMOUS else "read-write"
+    print(f"obsidian-wiki serve: {vault} -> http://{host}:{port}  "
+          f"(MCP at /mcp/, {mode}; Ctrl-C to stop)", file=sys.stderr)
+    if not loopback:
+        print("obsidian-wiki serve: listening beyond loopback over plain HTTP — "
+              "put TLS in front before this leaves your network (docs/deployment.md)", file=sys.stderr)
+    server.run(host, port)
+    return 0
+
+
+def cmd_costs(args: argparse.Namespace) -> int:
+    """Record what an agent run cost, or report spend and output per job."""
+    from obsidian_wiki import costs as cx
+    from obsidian_wiki.memory import MemoryError_
+
+    context = _resolve_schema_command_context(args.vault)
+    if context is None:
+        return 1
+    vault = context[0]
+    try:
+        if args.costs_action == "record":
+            if not args.job:
+                print("error: costs record JOB [key=value ...] [--from-json FILE|-]", file=sys.stderr)
+                return 1
+            figures: dict = {}
+            if args.from_json:
+                raw = sys.stdin.read() if args.from_json == "-" else Path(args.from_json).expanduser().read_text(encoding="utf-8")
+                figures.update(cx.parse_run_output(raw))
+            for key, value in (
+                ("cost_usd", args.cost_usd), ("tokens_in", args.tokens_in),
+                ("tokens_out", args.tokens_out), ("duration_s", args.duration_s),
+            ):
+                if value is not None:
+                    figures[key] = value
+            extra = {}
+            for pair in args.fields:
+                if "=" not in pair:
+                    raise cx.CostError(f"extra fields are key=value, got {pair!r}")
+                key, value = pair.split("=", 1)
+                extra[key.strip()] = value
+            line = cx.record_cost(vault, args.job, figures, extra)
+            print(json.dumps({"logged": line}) if args.json else line)
+            return 0
+
+        since = cx.parse_window(args.since, today=cx.vault_today(vault))
+        report = cx.cost_report(vault, since=since, max_cost_per_output=args.max_cost_per_output)
+        if args.json:
+            print(json.dumps(report, indent=2 if args.pretty else None))
+        else:
+            print(cx.render_text(report), end="")
+        return 2 if args.fail_on_flagged and report["flagged"] else 0
+    except (cx.CostError, MemoryError_, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
 def cmd_hooks(args: argparse.Namespace) -> int:
     """Register, remove, or inspect the Claude Code session hooks.
 
@@ -2784,17 +3489,21 @@ def cmd_hooks(args: argparse.Namespace) -> int:
             for entry in entries:
                 healthy = entry.registered and entry.bundled and entry.executable
                 detail = ("registered" if entry.registered else "NOT registered")
+                if not entry.registered and entry.event in hk.OPT_IN:
+                    healthy = bool(entry.bundled and entry.executable)
+                    detail += " (opt-in)"
                 if not entry.bundled:
                     detail += ", script not bundled"
                 elif not entry.executable:
                     detail += ", not executable"
-                lines.append(f"{'ok ' if healthy else '-- '}{entry.event:13} {entry.script:24} {detail}")
+                lines.append(f"{'ok ' if healthy else '-- '}{entry.event:16} {entry.script:24} {detail}")
             if reach["reachable"]:
                 lines.append("ok  reachable      " + (reach["console_script"] or "python3 -m obsidian_wiki.cli"))
             else:
                 lines.append(f"--  NOT reachable  {reach['hint']}")
             payload = {"hooks": [e.__dict__ for e in entries], "reachability": reach}
-            rc = 0 if all(e.registered for e in entries) and reach["reachable"] else 1
+            required = [e for e in entries if e.event not in hk.OPT_IN]
+            rc = 0 if all(e.registered for e in required) and reach["reachable"] else 1
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
@@ -2829,6 +3538,31 @@ def cmd_context_pack(args: argparse.Namespace) -> int:
         print(json.dumps(pack, indent=2 if args.pretty else None))
     else:
         print(render_markdown(pack), end="")
+    return 0
+
+
+def cmd_recall(args: argparse.Namespace) -> int:
+    """Print a few notes relevant to a prompt, or nothing; the per-prompt hook's backend."""
+    from obsidian_wiki.context_pack import ContextError, recall_brief
+
+    prompt = args.prompt or ""
+    if args.hook:
+        # Claude Code's UserPromptSubmit payload: {"prompt": "...", ...} on stdin.
+        try:
+            payload = json.loads(sys.stdin.read() or "{}")
+        except json.JSONDecodeError:
+            return 0
+        prompt = str(payload.get("prompt", "")) if isinstance(payload, dict) else ""
+    vault = _resolve_context_pack_vault(args.vault)
+    if vault is None:
+        return 1
+    try:
+        brief = recall_brief(vault, prompt, max_notes=args.max_notes, max_chars=args.max_chars)
+    except ContextError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if brief:
+        print(brief)
     return 0
 
 
@@ -2886,6 +3620,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-V", "--version", action="version", version=f"obsidian-wiki {__version__}")
     sub = p.add_subparsers(dest="command")
 
+    hi = sub.add_parser("install-hermes", help="install skills using the profile-scoped Hermes Skills Hub")
+    hi.add_argument("--hermes-home", metavar="PATH", help="existing profile home (default: HERMES_HOME)")
+    hi.add_argument("--source", default="Ar9av/obsidian-wiki", help="GitHub owner/repo to track for updates")
+    hi.add_argument("--skill", action="append", metavar="NAME", help="install only this skill; repeatable")
+    hi.add_argument("--dry-run", action="store_true", help="print target and commands without writes")
+    hi.add_argument("--yes", action="store_true", help="skip native confirmation, never security scans")
+    from obsidian_wiki.hermes_install import install as install_hermes
+    hi.set_defaults(func=lambda args: install_hermes(args, list_skills()))
+
     sp = sub.add_parser("setup", help="install skills into your agents and write config (default)")
     _add_setup_args(sp)
     sp.set_defaults(func=cmd_setup)
@@ -2902,11 +3645,22 @@ def build_parser() -> argparse.ArgumentParser:
     syp.add_argument("--vault", metavar="PATH", help="absolute path to your Obsidian vault")
     syp.set_defaults(func=cmd_sync)
 
+    udp = sub.add_parser("undo", help="revert the vault's last git commit (or --pending changes); never pushes")
+    udp.add_argument("--vault", metavar="PATH", help="absolute path to your Obsidian vault")
+    udp.add_argument("--pending", action="store_true", help="undo uncommitted changes (checkpointed locally first, so recoverable)")
+    udp.set_defaults(func=cmd_undo)
+
     lp = sub.add_parser("list", help="list bundled skills")
     lp.set_defaults(func=cmd_list)
 
     ip = sub.add_parser("info", help="show install paths, version, and config")
     ip.set_defaults(func=cmd_info)
+
+    uc = sub.add_parser(
+        "update-check",
+        help="print one line if a newer obsidian-wiki is on PyPI (checked at most daily)",
+    )
+    uc.set_defaults(func=cmd_update_check)
 
     gq = sub.add_parser(
         "graph-query",
@@ -2921,13 +3675,51 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DATE",
         help="retrieve what was true on DATE (YYYY-MM-DD) instead of today",
     )
+    gq.add_argument("--path-prefix", default="", metavar="DIR",
+                    help="only search pages under this vault folder, e.g. projects/acme")
     gq.add_argument(
         "--include-historical",
         action="store_true",
         help="also rank pages whose valid_until has passed",
     )
     gq.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    _add_decision_flags(gq)
     gq.set_defaults(func=cmd_graph_query)
+
+    dc = sub.add_parser(
+        "decide",
+        help="optional decision layer: ingest triage and contradiction screening (off by default)",
+    )
+    dc_sub = dc.add_subparsers(dest="decide_command")
+    dc.set_defaults(func=cmd_decide)
+    dcs = dc_sub.add_parser("status", help="show the decision layer's config; no network call")
+    dcs.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    _add_decision_flags(dcs)
+    dcs.set_defaults(decide_func=cmd_decide_status)
+    dct = dc_sub.add_parser(
+        "triage",
+        help="for a source file: which existing pages to update, whether it duplicates one, or a new page",
+    )
+    dct.add_argument("source", help="the source file to ingest (or a vault page, for dedup)")
+    dct.add_argument("--vault", help="vault path (defaults to the configured vault)")
+    dct.add_argument("--top", type=int, default=8, help="candidate pages to judge (default: 8)")
+    dct.add_argument("--max-source-chars", type=int, default=1500,
+                     help="characters of the source sent to the backend (default: 1500)")
+    dct.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    _add_decision_flags(dct)
+    dct.set_defaults(decide_func=cmd_decide_triage)
+    dcc = dc_sub.add_parser(
+        "contradictions",
+        help="pairs of sections about the same entity, ranked for reading; never decides",
+    )
+    dcc.add_argument("--vault", help="vault path (defaults to the configured vault)")
+    dcc.add_argument("--entity", help="only this entity page (default: every page under entities/)")
+    dcc.add_argument("--max-pairs", type=int, default=40, help="cap on section pairs screened (default: 40)")
+    dcc.add_argument("--max-section-chars", type=int, default=1200,
+                     help="characters per section sent to the backend (default: 1200)")
+    dcc.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    _add_decision_flags(dcc)
+    dcc.set_defaults(decide_func=cmd_decide_contradictions)
 
     bp = sub.add_parser(
         "batch-plan",
@@ -2956,6 +3748,8 @@ def build_parser() -> argparse.ArgumentParser:
     ga.add_argument("--depth", type=int, default=2, help="hops for --around (default: 2)")
     ga.add_argument("--direction", choices=["both", "in", "out"], default="both",
                     help="link direction for --around / --path (default: both)")
+    ga.add_argument("--links", nargs="?", const="all", choices=["all", "extracted", "inferred", "ambiguous"],
+                    help="list page links by provenance (from the ^[inferred]/^[ambiguous] markers; query mode)")
     ga.add_argument("--diff-against", metavar="FILE",
                     help="previous _insights.md (GRAPH_SNAPSHOT comment) or snapshot JSON to diff against")
     ga.add_argument("--snapshot", action="store_true",
@@ -3043,6 +3837,28 @@ def build_parser() -> argparse.ArgumentParser:
     cc.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     cc.set_defaults(func=cmd_cache_check)
 
+    tx = sub.add_parser(
+        "transcript",
+        help="normalise a meeting/voice-note transcript (VTT, SRT, speaker lines, Otter) for ingest",
+        description="Parse a transcript in any common export shape into one record: title, date, "
+                    "speakers and turns. Prints condensed markdown (same-speaker turns merged, "
+                    "filler words dropped) or JSON. Read-only.",
+    )
+    tx.add_argument("file", help="transcript file, or - for stdin")
+    tx.add_argument("--json", action="store_true", help="emit the parsed record as JSON")
+    tx.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    tx.add_argument("--keep-fillers", action="store_true", help="keep um/uh/you know in condensed output")
+    tx.set_defaults(func=cmd_transcript)
+
+    ig = sub.add_parser(
+        "ingest-guard",
+        help="before an ingest write: the one page each source should create or update",
+    )
+    ig.add_argument("vault", help="path to the Obsidian vault")
+    ig.add_argument("sources", nargs="+", help="source file or directory paths about to be ingested")
+    ig.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    ig.set_defaults(func=cmd_ingest_guard)
+
     pc = sub.add_parser(
         "projects-check",
         help="check how far each project's checkout has moved past last_commit_synced",
@@ -3082,12 +3898,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     cdu = sub.add_parser(
         "code-understand",
-        help="build a ranked code-understanding focus map for a project — CodeGraph when available, builtin AST + rg otherwise",
+        help="build a ranked code-understanding focus map for a project — CodeGraph or a Graphify graph when available, builtin AST + rg otherwise",
     )
     cdu.add_argument("--project", default=None, help="project directory (defaults to the current directory)")
     cdu.add_argument(
         "--backend",
-        choices=["auto", "builtin", "codegraph"],
+        choices=["auto", "builtin", "codegraph", "graphify"],
         default="auto",
         help="code-understanding backend (default: auto)",
     )
@@ -3182,6 +3998,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="authority locator recorded in the lint report (for example, vault/AGENTS.md)",
     )
     lt.set_defaults(func=cmd_lint)
+
+    co = sub.add_parser(
+        "costs",
+        help="cost per job: record what an agent run spent, report spend vs. output per job",
+        description="Record an agent run's spend as a COST line in log.md (from the agent CLI's JSON "
+                    "result, or flags), and report spend, tokens, time and pages produced per job.",
+        epilog="""examples:
+  claude -p --output-format json "/wiki-playbook-review" < /dev/null > run.json
+  costs record PLAYBOOK_REVIEW --from-json run.json
+  costs record INGEST_MEETING --cost-usd 0.42 --duration-s 95 source=meeting:wispr/abc
+  costs report --since 30d
+  costs report --since 30d --max-cost-per-output 0.50 --fail-on-flagged""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    co.add_argument("costs_action", choices=["record", "report"], help="what to do")
+    co.add_argument("job", nargs="?", help="record: the job's log verb (INGEST, PLAYBOOK_REVIEW, ...)")
+    co.add_argument("fields", nargs="*", metavar="KEY=VALUE", help="record: extra fields for the COST line")
+    co.add_argument("--from-json", metavar="FILE", help="record: agent CLI JSON result or JSONL events (- for stdin)")
+    co.add_argument("--cost-usd", type=float, help="record: dollars spent (overrides --from-json)")
+    co.add_argument("--tokens-in", type=float, help="record: input tokens, cache included")
+    co.add_argument("--tokens-out", type=float, help="record: output tokens")
+    co.add_argument("--duration-s", type=float, help="record: wall-clock seconds")
+    co.add_argument("--since", default="30d", help="report: 7d, 4w or YYYY-MM-DD (default: 30d)")
+    co.add_argument("--max-cost-per-output", type=float, help="report: flag jobs above this many dollars per page")
+    co.add_argument("--fail-on-flagged", action="store_true", help="report: exit 2 when any job is flagged")
+    co.add_argument("--vault", help="vault path or @name (defaults via CWD .env, then global config)")
+    co.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    co.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    co.set_defaults(func=cmd_costs)
 
     sn = sub.add_parser("snapshots", help="write YAML snapshots: (ingest set / lint-json apply)")
     sn_sub = sn.add_subparsers(dest="snapshots_command")
@@ -3279,6 +4124,8 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="DATE",
         help="retrieve what was true on DATE (YYYY-MM-DD) instead of today",
     )
+    qq.add_argument("--path-prefix", default="", metavar="DIR",
+                    help="only search pages under this vault folder, e.g. projects/acme")
     qq.add_argument(
         "--include-historical",
         action="store_true",
@@ -3286,6 +4133,22 @@ def build_parser() -> argparse.ArgumentParser:
     )
     qq.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     qq.set_defaults(func=cmd_query)
+
+    pb = sub.add_parser(
+        "playbooks",
+        help="which playbooks (skills/ pages) have new evidence since a date, for the weekly review",
+        description="Rank playbook pages (anything under a skills/ folder, or tagged playbook) by the "
+                    "pages written since --since that link to them, are linked from them, share a "
+                    "domain tag, or are named in a log line. Read-only; wiki-playbook-review drafts "
+                    "the revisions into _staging/.",
+    )
+    pb.add_argument("--since", default="7d", help="7d, 2w or YYYY-MM-DD (default: 7d)")
+    pb.add_argument("--playbook", help="only this playbook (path, stem or title)")
+    pb.add_argument("--limit", type=int, default=10, help="evidence pages listed per playbook (default: 10)")
+    pb.add_argument("--vault", help="vault path or @name (defaults via CWD .env, then global config)")
+    pb.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    pb.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    pb.set_defaults(func=cmd_playbooks)
 
     ev = sub.add_parser(
         "eval",
@@ -3307,15 +4170,92 @@ def build_parser() -> argparse.ArgumentParser:
     ev.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     ev.set_defaults(func=cmd_eval)
 
+    ea = sub.add_parser(
+        "eval-answers",
+        help="score model answers against a gold set of real questions, and rank the models",
+        description="Score one or more answer runs (JSONL: q, answer, model) against _meta/answers.jsonl: "
+                    "what each answer must include, must not include, and must cite. Offline; "
+                    "run the models yourself and pass each run with --answers.",
+        epilog="""examples:
+  eval-answers --questions > questions.txt          the questions to put to each model
+  eval-answers --answers runs/fable.jsonl --answers runs/sonnet.jsonl
+  eval-answers --answers opus=runs/opus.jsonl --min-pass 0.9 --json   CI gate""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    ea.add_argument("--vault", help="vault path or @name (defaults via CWD .env, then global config)")
+    ea.add_argument("--gold", help="gold set (default: <vault>/_meta/answers.jsonl)")
+    ea.add_argument(
+        "--answers", action="append", metavar="[MODEL=]FILE",
+        help="an answers run, JSONL rows of {q, answer[, model]}; repeat to compare runs",
+    )
+    ea.add_argument("--questions", action="store_true", help="print the gold questions and exit")
+    ea.add_argument("--min-pass", type=float, help="exit 1 when the best run's pass rate is below this")
+    ea.add_argument("--verbose", action="store_true", help="list every failed case and why")
+    ea.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    ea.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    ea.set_defaults(func=cmd_eval_answers)
+
     hk = sub.add_parser(
         "hooks",
-        help="register the SessionStart (memory recap) and Stop (capture) hooks for Claude Code",
+        help="register the SessionStart (memory recap), PreCompact and Stop (capture) hooks for Claude Code",
     )
     hk.add_argument("hooks_action", choices=["install", "uninstall", "status"], help="what to do")
-    hk.add_argument("--only", choices=["SessionStart", "Stop"], help="act on one hook only")
+    hk.add_argument(
+        "--only",
+        choices=["SessionStart", "Stop", "UserPromptSubmit", "PreCompact"],
+        help="act on one hook only; UserPromptSubmit (per-prompt recall) is opt-in and installs only this way",
+    )
     hk.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     hk.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     hk.set_defaults(func=cmd_hooks)
+
+    mc = sub.add_parser("mcp", help="serve the vault's memory tools over stdio (needs the [server] extra)")
+    mc.add_argument("--vault", help="vault path (default: resolved from .env or the global config)")
+    mc.set_defaults(func=cmd_mcp)
+
+    ui = sub.add_parser("ui", help="browse the vault in a local web viewer (needs the [server] extra)")
+    ui.add_argument("--vault", help="vault path (default: resolved from .env or the global config)")
+    ui.add_argument("--port", type=int, default=3114, help="port on 127.0.0.1 (default: 3114)")
+    ui.add_argument("--no-open", action="store_true", help="don't open a browser tab")
+    ui.set_defaults(func=cmd_ui)
+
+    sv = sub.add_parser(
+        "serve",
+        help="self-host the vault: HTTP API + MCP over the network (needs the [server] extra)",
+        description="Run the memory server for the resolved vault: REST under /v1, MCP "
+                    "(streamable HTTP) at /mcp/, the viewer at /ui. Needs WIKI_API_KEY "
+                    "(or WIKI_READ_KEY alone for a read-only server).",
+        epilog="""examples:
+  WIKI_API_KEY=$(openssl rand -hex 24) obsidian-wiki serve
+  obsidian-wiki serve --host 0.0.0.0 --port 8080        behind your own TLS proxy
+  obsidian-wiki serve --sync-interval 300               two-way git sync every 5 minutes""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    sv.add_argument("--vault", help="vault path (default: resolved from .env or the global config)")
+    sv.add_argument("--host", help="interface to bind (default: $WIKI_HOST or 127.0.0.1)")
+    sv.add_argument("--port", type=int, help="port (default: $WIKI_PORT or 8080)")
+    sv.add_argument(
+        "--sync-interval", type=int, metavar="SECONDS",
+        help="commit, pull --rebase and push the vault every SECONDS (default: $WIKI_GIT_SYNC_INTERVAL, off)",
+    )
+    sv.set_defaults(func=cmd_serve)
+
+    vp = sub.add_parser(
+        "voice",
+        help="the owner's voice file (_meta/voice.md) and a banned-words check for drafts",
+        description="Read _meta/voice.md, or check a draft for words and phrases on its \"Never use\" list.",
+        epilog="""examples:
+  voice show --json                    banned list and examples, for an agent
+  voice check _readouts/post.md        exit 2 when a banned word appears
+  cat draft.md | voice check -""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    vp.add_argument("voice_action", choices=["show", "check"], help="what to do")
+    vp.add_argument("target", nargs="?", help="check: FILE or - for stdin")
+    vp.add_argument("--vault", help="vault path or @name (defaults via CWD .env, then global config)")
+    vp.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    vp.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    vp.set_defaults(func=cmd_voice)
 
     mm = sub.add_parser(
         "memory",
@@ -3358,8 +4298,10 @@ need quoting: query="how do transformers work".""",
     mm_write = mm.add_argument_group("sync / hot")
     mm_write.add_argument(
         "--takeaways",
-        help="replace the Key Takeaways section; `-` reads it from stdin",
+        help="replace Key Takeaways (existing prose requires --expect-takeaways-sha256); `-` reads it from stdin",
     )
+    mm_write.add_argument("--expect-takeaways-sha256", help="current hot.takeaways_sha256 from memory status --json")
+    mm_write.add_argument("--operation-id", help="sync only: stable retry identity (same request is a no-op)")
     mm_write.add_argument("--max-words", type=int, help="word cap for hot/recap (default: OBSIDIAN_HOT_MAX_WORDS or 500)")
     mm_write.add_argument("--check", action="store_true", help="report drift and exit 2 without writing (CI gate)")
 
@@ -3370,6 +4312,7 @@ need quoting: query="how do transformers work".""",
     mm_profile = mm.add_argument_group("profile set")
     mm_profile.add_argument("--confidence", type=float, default=0.6, help="how sure you are, 0..1 (default: 0.6)")
     mm_profile.add_argument("--source", default="conversation", help="where the fact came from")
+    mm_profile.add_argument("--until", metavar="YYYY-MM-DD", help="time-bound fact: drop it from the recap after this date")
 
     mm_todo = mm.add_argument_group("todo")
     mm_todo.add_argument("--origin", help="originating page for `todo add`")
@@ -3391,6 +4334,36 @@ need quoting: query="how do transformers work".""",
         help="older form of a positional key=value; repeatable",
     )
     mm.set_defaults(func=cmd_memory)
+
+    fp = sub.add_parser(
+        "facts",
+        help="the approved claims in _meta/facts.md, and a check that drafts stick to them",
+        usage="obsidian-wiki facts {list,add,retire,check} [ARGS ...] [options]",
+        description="Maintain _meta/facts.md, the claims agents may make in public writing, "
+                    "and check a draft for numbers and absolutes no approved fact backs.",
+        epilog="""examples:
+  facts add "40 paying customers" --source stripe-dashboard --as-of 2026-11-01
+  facts list --stale-days 90                     flag claims older than 90 days
+  facts retire f3 --reason 'ARR passed $2M'
+  facts check _readouts/launch-post.md           exit 2 on an unbacked claim
+  cat draft.md | facts check -""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    fp.add_argument("facts_action", choices=["list", "add", "retire", "check"], help="what to do")
+    fp.add_argument("args", nargs="*", metavar="ARGS", help="add: CLAIM. retire: ID. check: FILE or -")
+    fp.add_argument("--vault", help="vault path or @name (defaults via CWD .env, then global config)")
+    fp.add_argument("--source", help="add: where the claim can be checked (required)")
+    fp.add_argument("--as-of", metavar="YYYY-MM-DD", help="add: the date the claim was true (default: today)")
+    fp.add_argument("--note", help="add: free-text note")
+    fp.add_argument("--reason", help="retire: why the claim stopped being true")
+    fp.add_argument("--all", action="store_true", help="list: include retired claims")
+    fp.add_argument(
+        "--stale-days", type=int, default=180,
+        help="list: flag approved claims whose as-of date is older than this (default: 180)",
+    )
+    fp.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    fp.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
+    fp.set_defaults(func=cmd_facts)
 
     cp = sub.add_parser(
         "context-pack",
@@ -3420,10 +4393,23 @@ need quoting: query="how do transformers work".""",
     cp.add_argument("--pretty", action="store_true", help="pretty-print JSON output")
     cp.set_defaults(func=cmd_context_pack)
 
+    rc = sub.add_parser(
+        "recall",
+        help="print up to a few vault notes relevant to a prompt, or nothing when none clearly are",
+    )
+    rc.add_argument("prompt", nargs="?", help="the prompt to match; omit with --hook")
+    rc.add_argument("--vault", help="override OBSIDIAN_VAULT_PATH")
+    rc.add_argument("--hook", action="store_true", help="read a Claude Code UserPromptSubmit payload from stdin")
+    rc.add_argument("--max-notes", type=int, default=4, help="most notes to list (default: 4)")
+    rc.add_argument("--max-chars", type=int, default=900, help="character budget for the brief (default: 900)")
+    rc.set_defaults(func=cmd_recall)
+
     return p
 
 
 def _add_setup_args(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--vault-only", action="store_true",
+                    help="initialize vault and shared wiki config only; no agent installs, hooks or sync")
     sp.add_argument("--vault", metavar="PATH", help="absolute path to your Obsidian vault")
     sp.add_argument(
         "--project",
@@ -3490,8 +4476,11 @@ def main(argv: list[str] | None = None) -> int:
     # and `info` (which calls _check_stale itself with richer output).
     # `memory` runs from the SessionStart hook and from every write skill, and
     # `hooks` is what fixes the thing the nag is about; nagging there is noise.
-    if getattr(args, "command", None) not in ("setup", "info", "doctor", "memory", "hooks", None):
+    if getattr(args, "command", None) not in ("setup", "install-hermes", "info", "doctor", "memory", "hooks", "update-check", None):
         _check_stale()
+        line = _update_notice()
+        if line:
+            print(line, file=sys.stderr)
     try:
         return args.func(args)
     except (FileNotFoundError, RuntimeError) as exc:

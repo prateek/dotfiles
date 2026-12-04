@@ -294,15 +294,18 @@ def test_doctor_strict_passes_when_optional_codegraph_missing(tmp_path: Path) ->
     )
     rg_bin = tmp_path / "rg-bin"
     rg_bin.mkdir()
-    rg_script = rg_bin / "rg"
-    rg_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    rg_script.chmod(0o755)
+    if os.name == "nt":  # which() only finds PATHEXT executables there
+        (rg_bin / "rg.cmd").write_text("@exit /b 0\r\n", encoding="utf-8")
+    else:
+        rg_script = rg_bin / "rg"
+        rg_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        rg_script.chmod(0o755)
     no_bin = tmp_path / "no-bin"
     no_bin.mkdir()
 
     proc = _run_env(
         home,
-        {"PATH": f"{rg_bin}:{no_bin}", "CODE_UNDERSTANDING_BACKEND": "", "CODE_UNDERSTANDING_CODEGRAPH_BIN": ""},
+        {"PATH": f"{rg_bin}{os.pathsep}{no_bin}", "CODE_UNDERSTANDING_BACKEND": "", "CODE_UNDERSTANDING_CODEGRAPH_BIN": ""},
         "doctor",
         "--json",
         "--strict",
@@ -408,7 +411,7 @@ def test_doctor_project_codegraph_gitignore_passes_when_ignored(tmp_path: Path) 
     assert check["hint"] == ""
 
 
-def test_doctor_project_codegraph_bin_from_project_env(tmp_path: Path) -> None:
+def test_doctor_ignores_codegraph_bin_from_project_env(tmp_path: Path) -> None:
     home = tmp_path / "home"
     vault = tmp_path / "vault"
     _make_vault(vault)
@@ -439,7 +442,7 @@ def test_doctor_project_codegraph_bin_from_project_env(tmp_path: Path) -> None:
     assert proc.returncode == 0
     data = json.loads(proc.stdout)
     check = next(c for c in data["checks"] if c["name"] == "code-understanding.codegraph")
-    assert check["status"] == "pass"
+    assert check["status"] == "info"  # repo .env may not pick the binary (GHSA-334c-x34r-49fv)
 
 
 def test_doctor_project_codegraph_not_initialized_hints_run_command(tmp_path: Path) -> None:
@@ -540,3 +543,18 @@ def test_doctor_passes_the_hooks_check_once_installed(tmp_path: Path) -> None:
     assert check["status"] in ("pass", "warn")  # warn only if this box cannot reach the package
     if check["status"] == "warn":
         assert "reach" in check["detail"]
+
+
+def test_doctor_reports_what_session_start_injects(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    vault = tmp_path / "vault"
+    _make_vault(vault)
+    _write_config(home, vault)
+    _install_all_skills(home)
+
+    proc = _run(home, "doctor", "--json", "--strict")
+
+    data = json.loads(proc.stdout)
+    check = next(c for c in data["checks"] if c["name"] == "session-context")
+    assert check["status"] == "info"
+    assert "tokens" in check["detail"]

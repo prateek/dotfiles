@@ -275,7 +275,7 @@ about how the user works — their stack, their conventions, their constraints,
 their timezone — record it:
 
 ```bash
-obsidian-wiki memory profile set <key> "<value>" --confidence 0.85 --source "session:<date>"
+obsidian-wiki memory profile set <key> '<value>' --confidence 0.85 --source 'session:<date>'
 ```
 
 Apply the same KEEP/SKIP discipline as Step 1, and one extra rule that matters more:
@@ -285,6 +285,10 @@ Apply the same KEEP/SKIP discipline as Step 1, and one extra rule that matters m
   that is the document's content and belongs on a page, not in their profile.
 - **Stable, not incidental.** "Uses Postgres" is a fact. "Ran a migration today"
   is an event; that belongs in the log.
+- **Time-bound facts expire.** "Has exams this weekend" or "travelling until the
+  20th" is worth carrying into the next few sessions, not forever. Record it with
+  `--until YYYY-MM-DD` (the last day it holds) and the recap stops injecting it
+  once that date passes.
 - **Calibrate the confidence.** Stated outright is ~0.9. Demonstrated repeatedly
   is ~0.75. Inferred from one session's behaviour is ~0.5 — and if you are below
   0.5, do not write it at all.
@@ -295,7 +299,7 @@ Apply the same KEEP/SKIP discipline as Step 1, and one extra rule that matters m
 session picks it up:
 
 ```bash
-obsidian-wiki memory todo add "<the open thread>" --origin "<page or project>"
+obsidian-wiki memory todo add '<the open thread>' --origin '<page or project>'
 ```
 
 Re-adding an open thread with the same text touches it rather than duplicating,
@@ -320,12 +324,12 @@ One locked call updates all three:
 
 ```bash
 obsidian-wiki memory sync CAPTURE \
-  type=<type> page="<path>" title="<title>" \
-  --takeaways "<what this capture changes about the picture, if anything>"
+  type='<type>' page='<path>' title='<title>' \
+  --takeaways '<what this capture changes about the picture, if anything>' --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 Never hand-edit `index.md`, `log.md`, or `hot.md` — see
-`.skills/llm-wiki/references/MEMORY.md`. Omit `--takeaways` when the capture
+`skills/llm-wiki/references/MEMORY.md`. Omit `--takeaways` when the capture
 does not shift the overall picture; the previous takeaways carry across.
 
 ## Step 7: Confirm to User
@@ -380,3 +384,5 @@ Record one of:
 - `QMD skipped: QMD_WIKI_COLLECTION unset`
 - `QMD skipped: qmd CLI unavailable`
 - `QMD failed: <short error summary>`
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

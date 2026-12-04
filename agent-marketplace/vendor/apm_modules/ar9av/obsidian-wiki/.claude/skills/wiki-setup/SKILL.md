@@ -8,6 +8,20 @@ description: >
 
 You are setting up a new Obsidian wiki vault (or repairing an existing one).
 
+## Hermes Skills Hub installs
+
+When running in Hermes, first resolve the vault path with the user and run
+`obsidian-wiki setup --vault-only --vault <absolute-path>` (optional
+`--timezone <IANA-name>`). Review the existing shared wiki config before changing
+its vault selection. This initializes the packaged asset root and writing profile
+without touching other agents. If the CLI is unavailable, ask the user to install
+it; do not substitute broad setup or automatic dependency installation.
+Use the resulting `OBSIDIAN_WIKI_REPO` for shared templates and scripts: a
+hub-installed skill's location is not the framework repository root. Do not
+create a project `.env` unless the user explicitly wants a project override.
+Skip the optional Claude Stop-hook section entirely in Hermes. Sync and history
+imports remain separate opt-ins, not part of installing these skills.
+
 ## Step 1: Create .env
 
 If `.env` doesn't exist, create it from `.env.example`. Ask the user for:
@@ -65,17 +79,17 @@ If `.env` doesn't exist, create it from `.env.example`. Ask the user for:
 
 After resolving config, assign the global config directory with the exact
 `obsidian_wiki_config_dir` algorithm from the Config Resolution Protocol in
-`.skills/llm-wiki/SKILL.md`. Create the shared writing profile only when it does not
+`skills/llm-wiki/SKILL.md`. Create the shared writing profile only when it does not
 already exist. Preserve an existing `$GLOBAL_CONFIG_DIR/WRITING.md`; never overwrite it
 and do not ask additional writing-style questions.
 
 Use `OBSIDIAN_WIKI_REPO` when it was loaded from config. When it is absent, derive the
-absolute repository/data root from this loaded skill's absolute path, distinguishing the
-packaged `<root>/skills/wiki-setup/SKILL.md` layout from the source
-`<root>/.skills/wiki-setup/SKILL.md` layout. Then check both canonical template layouts:
+absolute repository/data root from this loaded skill's absolute path. Packaged installs
+and source checkouts both use `<root>/skills/wiki-setup/SKILL.md`; checkouts from before
+the rename used `<root>/.skills/wiki-setup/SKILL.md`. Then check both template layouts:
 
-- Packaged install: `<root>/skills/llm-wiki/references/WRITING.md`
-- Source checkout: `<root>/.skills/llm-wiki/references/WRITING.md`
+- Current: `<root>/skills/llm-wiki/references/WRITING.md`
+- Older checkout: `<root>/.skills/llm-wiki/references/WRITING.md`
 
 ```bash
 GLOBAL_CONFIG_DIR="$(obsidian_wiki_config_dir)"
@@ -125,7 +139,7 @@ mkdir -p "$OBSIDIAN_VAULT_PATH"/{concepts,entities,skills,references,synthesis,j
 
 ## Step 3: Create Special Files
 
-`obsidian-wiki setup --vault <path> [--timezone <IANA name>]` creates all of these in one go. The templates below are what it writes, for setups done by hand.
+`obsidian-wiki setup --vault <path> [--timezone <IANA name>]` creates all of these in one go. **In Hermes, use `obsidian-wiki setup --vault-only --vault <path> [--timezone <IANA name>]` instead**: skills installed through Hermes Skills Hub are already managed there; broad setup would also install into other agents and profiles. The templates below are what it writes, for setups done by hand.
 
 ### index.md
 
@@ -221,9 +235,14 @@ Create minimal Obsidian config for a good out-of-box experience:
 ### .obsidian/appearance.json
 ```json
 {
-  "baseFontSize": 16
+  "baseFontSize": 16,
+  "enabledCssSnippets": ["obsidian-wiki-folders"]
 }
 ```
+
+### Folder colors and graph defaults
+
+`obsidian-wiki setup` also writes `.obsidian/snippets/obsidian-wiki-folders.css` (one color per category folder in the file explorer, `_` folders dimmed) and `.obsidian/graph.json` (the same colors in graph view, with `_raw/`, `_archives/`, `_staging/`, `_meta/`, `index`, `log`, and `hot` filtered out). If the CLI is available, run `obsidian-wiki setup --vault "$OBSIDIAN_VAULT_PATH"` rather than writing them by hand. Never overwrite an existing `.obsidian` file; to recolor later, use `graph-colorize`.
 
 ## Step 5: Recommend Obsidian Plugins
 

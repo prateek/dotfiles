@@ -1,17 +1,17 @@
 diff --git a/skills/better-writing/SKILL.md b/skills/better-writing/SKILL.md
-index 98e156d..9f22bd8 100644
+index daed3f0..b8fc386 100644
 --- a/skills/better-writing/SKILL.md
 +++ b/skills/better-writing/SKILL.md
 @@ -1,6 +1,7 @@
  ---
  name: better-writing
- description: Rewrite, draft, and review prose so it is clear, specific, human, and fits its context. Use when improving emails, reports, documentation, marketing copy, UI text, or posts that sound generic, AI-written, verbose, salesy, or formulaic, and when the user asks to humanise/humanize, de-AI, fix text that sounds like ChatGPT, light edit, copy edit, proofread, or keep my voice. Covers voice calibration, anti-slop audits, and preflight checks.
+ description: Rewrite, draft, and review prose so it is clear, specific, human, and fits its context. Use when improving emails, reports, documentation, marketing copy, UI text, or posts that sound generic, AI-written, verbose, salesy, or formulaic, and when the user asks to humanise/humanize, de-AI, fix text that sounds like ChatGPT, light edit, copy edit, proofread, or keep my voice. Also use for short UI strings, such as a label, button, or tooltip with a spelling, grammar, or wording problem. Not for condensing a text into a summary or translating it into another language. Covers voice calibration, anti-slop audits, and preflight checks.
 +disable-model-invocation: true
  license: MIT
  metadata:
-   version: "2.0.0" # x-release-please-version
+   version: "2.1.0" # x-release-please-version
 diff --git a/skills/better-writing/agents/openai.yaml b/skills/better-writing/agents/openai.yaml
-index 63cc16a..918bc86 100644
+index 2ef685c..43ff65e 100644
 --- a/skills/better-writing/agents/openai.yaml
 +++ b/skills/better-writing/agents/openai.yaml
 @@ -13,4 +13,4 @@ interface:

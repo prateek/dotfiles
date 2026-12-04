@@ -9,6 +9,7 @@ profile and todo tables round-trip content containing table syntax.
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import re
 import subprocess
 import sys
@@ -172,6 +173,53 @@ def test_index_honours_the_markdown_link_format(vault: Path) -> None:
     assert "[[" not in text
 
 
+def test_index_round_trips_names_a_wikilink_cannot_carry(vault: Path) -> None:
+    """`]`, `#` and `|` cannot appear in a wikilink target, so such entries render
+    as markdown links and the parser has to read them back as themselves (#294)."""
+    _page(vault, "concepts/2026-06[final].md", title="2026-06[final]")
+    _page(vault, "concepts/notes#1.md", title="notes#1")
+    mem.rebuild_index(vault)
+
+    text = (vault / "index.md").read_text(encoding="utf-8")
+    assert r"[2026-06[final\]](concepts/2026-06[final].md)" in text
+    assert "[notes#1](concepts/notes#1.md)" in text
+    assert "[[concepts/notes#1]]" not in text
+
+    result = mem.rebuild_index(vault, write=False)
+
+    assert result.added == ()
+    assert result.removed == ()
+    assert result.changed is False
+
+
+_NO_BACKSLASH_NAMES = pytest.mark.skipif(os.name == "nt", reason="a backslash is a path separator on Windows")
+
+
+@pytest.mark.parametrize(
+    ("path", "link_format"),
+    [
+        ("references/[通用]绩效_协作(1-5月)_20260526.md", "wikilink"),
+        ("references/[Z2]3.2.3--JL1-017-012(v0) 设计开发验证确认清单（天津Z2）0611.md", "wikilink"),
+        ("references/report(1-5).md", "markdown"),
+        # A backslash is a path separator on Windows, so these names can't exist there.
+        pytest.param("references/back\\slash.md", "markdown", marks=_NO_BACKSLASH_NAMES),
+        pytest.param("references/a b\\c(1).md", "markdown", marks=_NO_BACKSLASH_NAMES),
+    ],
+)
+def test_index_round_trips_parentheses_in_a_markdown_link_target(vault: Path, path: str, link_format: str) -> None:
+    """A bare link destination ends at `)` and cannot hold a space, so such
+    targets render as `<path>` and must read back as themselves (#351)."""
+    _page(vault, path, title="Merged report")
+    mem.rebuild_index(vault, link_format=link_format)
+
+    assert f"[Merged report]({mem._markdown_link_target(path)})" in (vault / "index.md").read_text(encoding="utf-8")
+    result = mem.rebuild_index(vault, link_format=link_format, write=False)
+
+    assert result.added == ()
+    assert result.removed == ()
+    assert result.changed is False
+
+
 def test_index_drops_a_deleted_page_but_keeps_a_human_section(vault: Path) -> None:
     mem.rebuild_index(vault)
     index = vault / "index.md"
@@ -315,6 +363,41 @@ def test_hot_has_the_four_documented_sections(vault: Path) -> None:
     assert "generated_by: obsidian-wiki memory hot" in text
 
 
+_LONG_LINK_TODO = (
+    "Review the draft outline and then decide whether to merge the notes about "
+    "the garden project into [[Some Page]] before the end of the month"
+)
+
+
+def test_hot_thread_truncation_never_leaves_an_unclosed_wikilink(vault: Path) -> None:
+    mem.add_todo(vault, _LONG_LINK_TODO)
+    mem.add_todo(vault, "Short follow-up: see [[Some Page]] for details")
+    mem.rebuild_hot(vault)
+    text = (vault / "hot.md").read_text(encoding="utf-8")
+    assert text.count("[[") == text.count("]]")
+    assert "- **t2** Short follow-up: see [[Some Page]] for details" in text
+    assert "into... (touched" in text
+
+
+@pytest.mark.parametrize("pad", range(95, 112))
+def test_shorten_thread_text_balances_links_at_every_cut_position(pad: int) -> None:
+    text = "x" * pad + " [[Some Page]] and then a lot more words after the link"
+    out = mem._shorten_thread_text(text)
+    assert out.count("[[") == out.count("]]")
+    assert len(out) <= 113
+
+
+def test_shorten_thread_text_keeps_a_leading_link_whole() -> None:
+    text = "[[" + "A very long page title " * 6 + "]] trailing"
+    out = mem._shorten_thread_text(text)
+    assert out.startswith("[[") and "]]" in out and out.endswith("...")
+
+
+def test_shorten_thread_text_leaves_short_and_plain_text_alone() -> None:
+    assert mem._shorten_thread_text("see [[A]]") == "see [[A]]"
+    assert mem._shorten_thread_text("w " * 100).endswith("...")
+
+
 def test_hot_preserves_key_takeaways_across_a_rebuild(vault: Path) -> None:
     """The one LLM-owned slot: mechanical rebuilds must not erase it."""
     mem.rebuild_hot(vault, takeaways="Retrieval is lexical only; precision is the weak metric.")
@@ -325,7 +408,7 @@ def test_hot_preserves_key_takeaways_across_a_rebuild(vault: Path) -> None:
 
 def test_hot_replaces_takeaways_when_given_new_text(vault: Path) -> None:
     mem.rebuild_hot(vault, takeaways="Old conclusion.")
-    mem.rebuild_hot(vault, takeaways="New conclusion.")
+    mem.rebuild_hot(vault, takeaways="New conclusion.", expected_takeaways_sha256=mem.takeaways_revision(vault))
     text = (vault / "hot.md").read_text(encoding="utf-8")
     assert "New conclusion." in text and "Old conclusion." not in text
 
@@ -335,7 +418,7 @@ def test_hot_enforces_the_word_cap(vault: Path) -> None:
         mem.append_log(vault, "INGEST", {"source": f"file-{index}.pdf", "note": "a fairly long note value"})
     for index in range(20):
         mem.add_todo(vault, f"Thread number {index} with a reasonably long description")
-    result = mem.rebuild_hot(vault, takeaways=" ".join(["takeaway"] * 400), max_words=200, activity_limit=40)
+    result = mem.rebuild_hot(vault, takeaways=" ".join(["takeaway"] * 80), max_words=200, activity_limit=40)
     assert result.trimmed is True
     assert result.words <= 200
     assert mem.content_words((vault / "hot.md").read_text(encoding="utf-8")) <= 200
@@ -508,8 +591,31 @@ def test_recap_gathers_profile_threads_and_activity(vault: Path) -> None:
     assert "INGEST" in recap
 
 
+def test_recap_drops_a_time_bound_fact_once_it_is_over(vault: Path) -> None:
+    """"Exams this weekend" must not still be injected next month."""
+    mem.set_fact(vault, "exams", "this weekend", until="2000-01-02")
+    mem.set_fact(vault, "trip", "in Lisbon", until="2999-01-01")
+    facts = {f.key: f for f in mem.load_profile(vault)}
+    assert facts["exams"].until == "2000-01-02" and facts["exams"].is_expired()
+    recap = mem.build_recap(vault)
+    assert "exams" not in recap
+    assert "**trip**: in Lisbon" in recap
+    with pytest.raises(mem.MemoryError_) as excinfo:
+        mem.set_fact(vault, "k", "v", until="next friday")
+    assert excinfo.value.code == "bad_until"
+
+
 def test_recap_is_honest_about_an_empty_vault(vault: Path) -> None:
     assert "No vault memory recorded yet" in mem.build_recap(vault)
+
+
+def test_recap_suggests_a_first_step_until_the_vault_is_used(vault: Path) -> None:
+    mem.append_log(vault, "INIT", {"vault_path": str(vault)})
+    recap = mem.build_recap(vault)
+    assert "## Getting started" in recap and "/wiki-capture" in recap
+    mem.append_log(vault, "INGEST", {"source": "notes.md"})
+    assert "Getting started" not in mem.build_recap(vault)
+    assert "Getting started" not in mem.build_recap(vault, project="nomatch")
 
 
 def test_recap_filters_low_confidence_facts(vault: Path) -> None:

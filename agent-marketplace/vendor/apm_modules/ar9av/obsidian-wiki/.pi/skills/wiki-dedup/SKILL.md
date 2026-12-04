@@ -70,6 +70,8 @@ You don't need exact arithmetic — make a confident judgement about degree of s
 | Tag overlap ≥ 2 shared tags | +0.05 |
 | Same first tag (dominant tag) | +0.05 |
 
+**Optional decision layer.** If the user enabled it, `obsidian-wiki decide triage <page> --vault "$OBSIDIAN_VAULT_PATH" --decide` labels the other pages `update`, `duplicate`, or `unrelated` relative to `<page>`, from their titles and summaries. Treat a `duplicate` in the act band as a MEDIUM candidate for Step 3, never as a merge. See `wiki-decisions`.
+
 ### 2c. Threshold
 
 Flag pairs with composite score ≥ **0.75** as **candidates**. Pairs scoring 0.90+ are **high-confidence**.
@@ -259,17 +261,17 @@ One locked call writes the log line and reconciles the index and hot cache:
 
 ```bash
 obsidian-wiki memory sync DEDUP \
-  mode=<audit|merge|auto-merge> pages_scanned=<N> pairs_found=<M> \
-  merged=<X> kept_separate=<Y> needs_review=<Z> \
-  wikilinks_rewritten=<W> \
-  --takeaways "Merged N duplicate pairs; canonical pages updated."
+  mode='<audit|merge|auto-merge>' pages_scanned='<N>' pairs_found='<M>' \
+  merged='<X>' kept_separate='<Y>' needs_review='<Z>' \
+  wikilinks_rewritten='<W>' \
+  --takeaways "Merged N duplicate pairs; canonical pages updated." --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 In audit mode (nothing merged) use `obsidian-wiki memory log DEDUP ...` instead — a read-only run must not rewrite the index or hot cache.
 
 Never hand-edit `index.md`, `log.md`, or `hot.md` — the command takes the lock that keeps a parallel writer from dropping your update.
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ## Redirect Stub Handling
 
@@ -322,3 +324,5 @@ Record one of:
 - `QMD skipped: QMD_WIKI_COLLECTION unset`
 - `QMD skipped: qmd CLI unavailable`
 - `QMD failed: <short error summary>`
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.

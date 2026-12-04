@@ -88,7 +88,7 @@ obsidian-wiki code-understand --project "$(pwd)" --since <last_commit_synced> --
 
 #### What to do with the focus-map output
 
-1. **Read the output selectively** — when `backend: codegraph`, treat focus-map entries as structural facts with `file:line` citations; when `backend: builtin`, treat `defines`/`imports` entries as facts but treat `rg-reference` entries as weaker evidence — open the file and verify before citing. Open only the ranked `files`/`file:lines` the focus map points at; never paste the JSON into the wiki or the vault.
+1. **Read the output selectively** — when `backend: codegraph`, treat focus-map entries as structural facts with `file:line` citations; when `backend: graphify`, treat `graphify-extracted` and `changed-file` entries as facts and `graphify-inferred`/`graphify-ambiguous` entries as leads to verify in the file before citing; when `backend: builtin`, treat `defines`/`imports` entries as facts but treat `rg-reference` entries as weaker evidence — open the file and verify before citing. Open only the ranked `files`/`file:lines` the focus map points at; never paste the JSON into the wiki or the vault.
 2. **Cite the evidence** — every architectural claim written to a page references its evidence as `(file:lines)` from the focus map or from the opened source; keep using the existing provenance markers.
 3. **Prune stale relationships (required)** — when updating an existing `projects/<name>/` page, cross-check each previously recorded code relationship against the current focus map (or `obsidian-wiki ast-extract` for a symbol-level recheck). Remove relationships whose target symbol no longer exists or is no longer reachable; update the page and record the removals in `log.md`. This keeps false positives from accumulating.
 4. **Never** write `.codegraph/` or the `code-understand` JSON into `$OBSIDIAN_VAULT_PATH` — the graph is a cache/sidecar in the project repo, not wiki knowledge.
@@ -216,10 +216,10 @@ Add entries for any new pages created.
 One locked call, not three hand edits:
 
 ```bash
-obsidian-wiki memory sync WIKI_UPDATE project=<project-name> \
+obsidian-wiki memory sync WIKI_UPDATE project='<project-name>' \
   pages_created=X pages_updated=Y \
   source_repo=github.com/owner/<project-name> \
-  --takeaways "Synced obsidian-wiki — wiki-capture and wiki-research added; the new capabilities are autonomous web research and conversation capture."
+  --takeaways "Synced obsidian-wiki — wiki-capture and wiki-research added; the new capabilities are autonomous web research and conversation capture." --expect-takeaways-sha256 "$TAKEAWAYS_REVISION"
 ```
 
 `--takeaways` should carry the most important architectural insight or decision
@@ -230,10 +230,10 @@ If this project is an ongoing focus, record the thread so the next session picks
 it up:
 
 ```bash
-obsidian-wiki memory todo add "<the open thread>" --origin projects/<project-name>.md
+obsidian-wiki memory todo add '<the open thread>' --origin projects/<project-name>.md
 ```
 
-See `.skills/llm-wiki/references/MEMORY.md` for the full procedure.
+See `skills/llm-wiki/references/MEMORY.md` for the full procedure.
 
 ## Step 7: Refresh QMD Wiki Index (optional — requires `QMD_WIKI_COLLECTION`)
 
@@ -279,3 +279,5 @@ Record QMD refresh in the final report as one of:
 - **Consult the tag taxonomy.** Read `$VAULT/_meta/taxonomy.md` if it exists, and use canonical tags.
 - **Don't copy code.** Distill the *knowledge*, not the implementation. "This project uses a debounced search pattern with 300ms delay" is useful. Pasting the actual debounce function is not.
 - **Project overview is the anchor.** The `<project-name>.md` file is what you'd read to get oriented. Make it good.
+
+Before explicit takeaway replacement, read/reconcile the full current Key Takeaways and obtain TAKEAWAYS_REVISION from hot.takeaways_sha256 in memory status --json (llm-wiki/references/MEMORY.md). Preserve still-valid owner conclusions. Omit --takeaways for mechanical bookkeeping; stale revisions require review, not blind retry.
