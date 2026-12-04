@@ -15,6 +15,20 @@ pattern = '^claude-fable-[A-Za-z0-9][A-Za-z0-9.\[\]@_-]*$'
 [acpx_models.families.gemini]
 pattern = '^gemini-[A-Za-z0-9][A-Za-z0-9.\[\]@_-]*$'
 
+# Per-model families overlap the gemini family on purpose: one model backs
+# agemini and its own shortcut.
+[acpx_models.families.neon]
+pattern = '^gemini-[0-9][0-9.]*-neon(?:[-.@\[][A-Za-z0-9.\[\]@_-]*)?$'
+
+[acpx_models.families.argon]
+pattern = '^gemini-[0-9][0-9.]*-argon(?:[-.@\[][A-Za-z0-9.\[\]@_-]*)?$'
+
+[acpx_models.families.carbon]
+pattern = '^gemini-[0-9][0-9.]*-carbon(?:[-.@\[][A-Za-z0-9.\[\]@_-]*)?$'
+
+[acpx_models.families.hydrogen]
+pattern = '^gemini-[0-9][0-9.]*-hydrogen(?:[-.@\[][A-Za-z0-9.\[\]@_-]*)?$'
+
 [acpx_models.profiles]
 agpt = { family = "gpt", selection = "current", steps = 0 }
 agptx = { family = "gpt", selection = "current", steps = 1 }
@@ -49,3 +63,19 @@ pgeminix = { family = "gemini", selection = "previous", steps = 1 }
 pgeminixx = { family = "gemini", selection = "previous", steps = 2 }
 pgeminixxx = { family = "gemini", selection = "previous", steps = 3 }
 agptw = { family = "gpt", selection = "previous", steps = 0 }
+aneon = { family = "neon", selection = "current", steps = 0 }
+aneonx = { family = "neon", selection = "current", steps = 1 }
+aneonxx = { family = "neon", selection = "current", steps = 2 }
+aneonxxx = { family = "neon", selection = "current", steps = 3 }
+aargon = { family = "argon", selection = "current", steps = 0 }
+aargonx = { family = "argon", selection = "current", steps = 1 }
+aargonxx = { family = "argon", selection = "current", steps = 2 }
+aargonxxx = { family = "argon", selection = "current", steps = 3 }
+acarbon = { family = "carbon", selection = "current", steps = 0 }
+acarbonx = { family = "carbon", selection = "current", steps = 1 }
+acarbonxx = { family = "carbon", selection = "current", steps = 2 }
+acarbonxxx = { family = "carbon", selection = "current", steps = 3 }
+ahydrogen = { family = "hydrogen", selection = "current", steps = 0 }
+ahydrogenx = { family = "hydrogen", selection = "current", steps = 1 }
+ahydrogenxx = { family = "hydrogen", selection = "current", steps = 2 }
+ahydrogenxxx = { family = "hydrogen", selection = "current", steps = 3 }

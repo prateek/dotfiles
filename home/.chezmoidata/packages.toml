@@ -58,7 +58,6 @@ casks = [
   { name = "ghostty" },
   { name = "visual-studio-code" },
   { name = "zed" },
-  { name = "cursor" },
 
   # Fonts.
   { name = "font-inter" },
@@ -408,6 +407,7 @@ brews = [
   { name = "steipete/tap/peekaboo" },
 ]
 casks = [
+  { name = "cursor" },
   { name = "firefox", appdir = "/Applications" },
   { name = "nvalt", appdir = "/Applications" },
   { name = "taskpaper", appdir = "/Applications" },

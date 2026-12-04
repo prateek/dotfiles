@@ -1,0 +1,15 @@
+#!/bin/sh
+# pi-acp starts this in place of pi and passes no model flags, so the route's
+# launch command names the provider, model, and thinking level here.
+if [ -z "${ACPX_PI_PROVIDER:-}" ] || [ -z "${ACPX_PI_MODEL:-}" ]; then
+  echo "pi-rpc: ACPX_PI_PROVIDER and ACPX_PI_MODEL are required" >&2
+  exit 2
+fi
+provider=$ACPX_PI_PROVIDER model=$ACPX_PI_MODEL thinking=${ACPX_PI_THINKING:-}
+# A nested pi-acp inside this session must not inherit the pin.
+unset PI_ACP_PI_COMMAND ACPX_PI_PROVIDER ACPX_PI_MODEL ACPX_PI_THINKING
+# The pin goes last so a flag the adapter passes cannot override it.
+if [ -n "$thinking" ]; then
+  exec pi "$@" --provider "$provider" --model "$model" --thinking "$thinking"
+fi
+exec pi "$@" --provider "$provider" --model "$model"

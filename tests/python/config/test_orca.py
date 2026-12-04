@@ -35,7 +35,7 @@ class OrcaDesiredSettingsTests(RepoTestCase):
         expected = {
             "personal": ("codex", {"cursor"}, editors, labels),
             "homelab": ("codex", {"cursor", "claude-agent-teams"}, set(), ["Open in Finder"]),
-            "work": ("claude", {"codex", "omp", "gemini"}, editors, labels),
+            "work": ("claude", {"codex", "cursor", "omp", "gemini"}, {"code"}, ["Open in Finder", "Open in VS Code"]),
         }
         for machine, (default, hidden, open_in, quick) in expected.items():
             with self.subTest(machine=machine):
@@ -50,10 +50,11 @@ class OrcaDesiredSettingsTests(RepoTestCase):
         self.assertNotIn("defaultTuiAgent", self.desired("ci"))
 
     def test_flat_preferences_adopt_the_agreed_values_and_drop_retired_keys(self):
-        settings = self.desired("work")
-        cursor = next(entry for entry in settings["terminalQuickCommands"] if entry["id"] == "open-in-cursor")
+        cursor = next(entry for entry in self.desired("personal")["terminalQuickCommands"]
+                      if entry["id"] == "open-in-cursor")
         self.assertEqual(cursor["command"], "cursor --classic . && exit")
         self.assertEqual(cursor["scope"], {"type": "global"})
+        settings = self.desired("work")
         self.assertEqual(settings["terminalDividerColorDark"], "#c20000")
         self.assertEqual(settings["terminalShortcutPolicy"], "terminal-first")
         self.assertEqual(settings["workspaceDir"], str(self.home / "code/worktrees"))

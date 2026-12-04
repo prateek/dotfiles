@@ -1,5 +1,7 @@
 # Routes describe provider contracts. agent_clis selects their owning agent.
 # Access marks included subscriptions/employer access, local inference, or paid APIs.
+# `employer = true` marks a route whose access the employer provides; a
+# personal login is rejected there.
 [acpx_harnesses.routes.local]
 agent = "omp"
 access = "local"
@@ -30,17 +32,20 @@ env = { DISABLE_TELEMETRY = "1", DISABLE_ERROR_REPORTING = "1", CLAUDE_CODE_DISA
 model_alias_env = { opus = "ANTHROPIC_DEFAULT_OPUS_MODEL", fable = "ANTHROPIC_DEFAULT_FABLE_MODEL" }
 unset_env = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY"]
 
-[acpx_harnesses.routes.claude-vertex]
+# The user's Claude settings select the provider, so the route leaves
+# CLAUDE_CODE_USE_VERTEX alone.
+[acpx_harnesses.routes.claude-work]
 agent = "claude"
 access = "included"
 machine = "work"
+employer = true
 harness = "claude"
 families = ["opus", "fable"]
-requires = ["claude-agent-acp", "node", "gcloud"]
+requires = ["claude-agent-acp", "node"]
 catalog = "claude"
 model_alias_env = { opus = "ANTHROPIC_DEFAULT_OPUS_MODEL", fable = "ANTHROPIC_DEFAULT_FABLE_MODEL" }
 unset_env = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_FOUNDRY"]
-env = { CLAUDE_CODE_USE_VERTEX = "1", DISABLE_TELEMETRY = "1", DISABLE_ERROR_REPORTING = "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1" }
+env = { DISABLE_TELEMETRY = "1", DISABLE_ERROR_REPORTING = "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1" }
 
 [acpx_harnesses.routes.openai]
 agent = "omp"
@@ -84,12 +89,13 @@ catalog = "omp"
 agent = "cursor-agent"
 access = "included"
 harness = "cursor"
-families = ["gpt", "opus", "fable", "gemini"]
+families = ["gpt", "opus", "fable", "gemini", "neon", "argon", "carbon", "hydrogen"]
 requires = ["cursor-agent"]
 catalog = "cursor"
 
 [acpx_harnesses.routes.pi]
 agent = "pi"
+machine = "non-work"
 harness = "pi"
 access = "provider"
 families = ["*"]
@@ -97,11 +103,28 @@ requires = ["pi", "node"]
 catalog = "pi"
 native_only = true
 
+# Pi holds the Vertex project and location in its own credential store, so the
+# route needs no provider environment.
+[acpx_harnesses.routes.pi-vertex]
+agent = "pi"
+machine = "work"
+employer = true
+harness = "pi"
+access = "provider"
+providers = ["google-vertex"]
+families = ["gemini", "neon", "argon", "carbon", "hydrogen"]
+requires = ["pi", "node", "pi-acp", "gcloud"]
+catalog = "pi"
+credential_check = "google-adc"
+env = { PI_TELEMETRY = "0" }
+# An ambient API key or credentials file would outrank the stored credential.
+unset_env = ["GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
+
 [acpx_harnesses.routes.gemini]
 agent = "gemini"
 harness = "gemini"
 access = "included"
-families = ["gemini"]
+families = ["gemini", "neon", "argon", "carbon", "hydrogen"]
 requires = ["gemini"]
 catalog = "gemini"
 env = { GEMINI_TELEMETRY_ENABLED = "false", GEMINI_TELEMETRY_TRACES_ENABLED = "false" }

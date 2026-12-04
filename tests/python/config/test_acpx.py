@@ -53,7 +53,8 @@ class AcpxRoutingTests(RepoTestCase):
                 else:
                     route, model = target
                     row[slot] = next(key for key, candidate in snapshot["candidates"].items()
-                                     if candidate["route"] == route and candidate["id"] == model)
+                                     if (candidate["route"], candidate["id"], candidate["family"]) ==
+                                     (route, model, family))
             families[family] = row
         decision = {"snapshot_id": snapshot["snapshot_id"], "families": families, **extra}
         self.selection.write_text(json.dumps(decision))
@@ -80,10 +81,8 @@ class AcpxRoutingTests(RepoTestCase):
         policy = self.render_policy(agents=["cursor-agent"])
         self.assertEqual(policy["declared"], ["cursor"])
         policy = self.render_policy("work")
-        self.assertIn("claude-vertex", policy["declared"])
-        self.assertIn("pi", policy["declared"])
-        self.assertNotIn("codex", policy["declared"])
-        self.assertNotIn("claude", policy["declared"])
+        self.assertEqual(policy["declared"], ["claude-work", "pi-vertex"])
+        self.assertNotIn("cursor", self.render_policy("devbox")["declared"])
         for machine in ("personal", "homelab", "work", "devbox", "ci"):
             self.render_policy(machine)
 
@@ -166,21 +165,21 @@ class AcpxRoutingTests(RepoTestCase):
         self.assertEqual([m["id"] for m in snap["candidates"].values()], ["gpt-6-astra"])
 
     def test_work_defaults_and_claude_alias_pinning_with_cursor_plugin_roots(self):
-        self.render_policy("work")
+        self.render_policy("work", agents=["claude", "cursor-agent"])
         plugins = self.home / ".agents/plugins"
         plugins.mkdir(parents=True)
         snap = self.refresh({
-            "claude-vertex": {"models": [{"id": "claude-fable-5-1@20260923", "efforts": ["medium", "high"]}]},
+            "claude-work": {"models": [{"id": "claude-fable-5-1@20260923", "efforts": ["medium", "high"]}]},
             "cursor": {"models": [{"id": "gpt-5.6-sol", "efforts": ["low", "high"],
                                     "default_effort": "low", "default_variant": "gpt-5.6-sol",
                                     "variants": {"high": "gpt-5.6-sol-high"}}]},
         })
-        self.decide(snap, {"fable": (("claude-vertex", "claude-fable-5-1@20260923"), None),
+        self.decide(snap, {"fable": (("claude-work", "claude-fable-5-1@20260923"), None),
                            "gpt": (("cursor", "gpt-5.6-sol"), None)})
         self.commit()
         report = json.loads(self.report.read_text())["shortcuts"]
         argv = report["afable"]["argv"]
-        self.assertIn("CLAUDE_CODE_USE_VERTEX=1", argv)
+        self.assertEqual([arg for arg in argv if "CLAUDE_CODE_USE_VERTEX" in arg], [])
         self.assertIn("ANTHROPIC_DEFAULT_FABLE_MODEL=claude-fable-5-1@20260923", argv)
         self.assertIn("CLAUDE_CODE_DISABLE_FAST_MODE=1", argv)
         self.assertNotIn("CLAUDE_CODE_EFFORT_LEVEL=medium", argv)
@@ -209,6 +208,109 @@ class AcpxRoutingTests(RepoTestCase):
         self.assertTrue(chosen["native_only"])
         self.assertIsNone(chosen["argv"])
         self.assertIn(b"native delegation only", self.cli("run", "agpt", expected_status=2).stderr)
+
+    def test_work_pi_route_counts_vertex_as_employer_access_and_launches_through_the_adapter(self):
+        self.render_policy("work")
+        rows = [{"id": "gemini-4-neon", "provider": "google-vertex", "access": "paid",
+                 "default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]}]
+        lookalikes = [{"id": name, "provider": "google-vertex", "efforts": []}
+                      for name in ("gemini-4-neonatal", "gemini-4-neon-preview")]
+        snap = self.refresh({"pi-vertex": {"models": rows + lookalikes}})
+        self.assertEqual({row["id"] for row in snap["candidates"].values() if row["family"] == "neon"},
+                         {"gemini-4-neon", "gemini-4-neon-preview"})
+        snap = self.refresh({"pi-vertex": {"models": rows}})
+        self.assertEqual({(row["family"], row["access"]) for row in snap["candidates"].values()},
+                         {("gemini", "included"), ("neon", "included")})
+        self.decide(snap, {"gemini": (("pi-vertex", "gemini-4-neon"), None),
+                           "neon": (("pi-vertex", "gemini-4-neon"), None)})
+        self.commit()
+        chosen = json.loads(self.cli("show", "aneonx").stdout)
+        self.assertEqual((chosen["model"], chosen["effective_effort"], chosen["native_only"]),
+                         ("gemini-4-neon", "high", False))
+        self.assertEqual(chosen["argv"], [
+            "env", "-u", "ACPX_PI_THINKING", "-u", "GCLOUD_PROJECT", "-u", "GOOGLE_APPLICATION_CREDENTIALS",
+            "-u", "GOOGLE_CLOUD_API_KEY", "-u", "GOOGLE_CLOUD_LOCATION", "-u", "GOOGLE_CLOUD_PROJECT",
+            "ACPX_PI_MODEL=gemini-4-neon", "ACPX_PI_PROVIDER=google-vertex",
+            "ACPX_PI_THINKING=high", f"PI_ACP_PI_COMMAND={ROOT / 'scripts/acpx/pi-rpc'}", "PI_TELEMETRY=0", "pi-acp",
+        ])
+        self.assertEqual(json.loads(self.cli("show", "agemini").stdout)["effective_effort"], "medium")
+        self.assertIn(b"exceeds supported maximum", self.cli("show", "aneonxxx", expected_status=2).stderr)
+        self.render_policy(agents=["pi"])
+        self.catalogs.write_text(json.dumps({"pi": {"models": rows}}))
+        result = self.cli("refresh", "--catalogs", str(self.catalogs), expected_status=2)
+        self.assertEqual(json.loads(result.stdout)["candidates"], {})
+
+    def test_pi_shim_pins_the_selection_last_and_keeps_it_out_of_pi_environment(self):
+        # A session this route launched carries the selection in its environment.
+        for name in ("ACPX_PI_PROVIDER", "ACPX_PI_MODEL", "ACPX_PI_THINKING", "PI_ACP_PI_COMMAND"):
+            self.env.pop(name, None)
+        env = self.fake_binary("pi", """import os, sys
+print(' '.join(sys.argv[1:]))
+print(sorted(key for key in os.environ if key.startswith('ACPX_PI_') or key == 'PI_ACP_PI_COMMAND'))
+""")
+        shim = str(ROOT / "scripts/acpx/pi-rpc")
+        selected = {"ACPX_PI_PROVIDER": "google-vertex", "ACPX_PI_MODEL": "gemini-4-neon", "PI_ACP_PI_COMMAND": shim}
+        result = self.command([shim, "--mode", "rpc", "--model", "other"], env=env | selected | {"ACPX_PI_THINKING": "high"})
+        self.assertEqual(result.stdout, b"--mode rpc --model other --provider google-vertex --model gemini-4-neon"
+                                        b" --thinking high\n[]\n")
+        result = self.command([shim, "--mode", "rpc"], env=env | selected)
+        self.assertEqual(result.stdout, b"--mode rpc --provider google-vertex --model gemini-4-neon\n[]\n")
+        result = self.command([shim, "--mode", "rpc"], env=env, expected_status=2)
+        self.assertIn(b"pi-rpc: ACPX_PI_PROVIDER and ACPX_PI_MODEL are required", result.stderr)
+        self.assertEqual(result.stdout, b"")
+
+    def test_pi_vertex_launch_requires_a_google_login_with_time_left(self):
+        self.render_policy("work")
+        snap = self.refresh({"pi-vertex": {"models": [
+            {"id": "gemini-4-neon", "provider": "google-vertex", "default_effort": "medium", "efforts": ["medium", "high"]}]}})
+        self.decide(snap, {"neon": (("pi-vertex", "gemini-4-neon"), None)})
+        self.commit()
+        env = self.fake_binary("pi-acp", "print('launched')\n") | self.fake_binary("gcloud", """import os, sys
+from datetime import datetime, timedelta, timezone
+assert sys.argv[1:] == ['auth', 'application-default', 'print-access-token', '--format=value(expiry.datetime)'], sys.argv
+assert 'GOOGLE_APPLICATION_CREDENTIALS' not in os.environ, 'the check must see the credentials Pi will use'
+state = os.environ['ADC']
+if state == 'expired':
+    sys.stderr.write('ERROR: Reauthentication failed. invalid_rapt\\n')
+    sys.exit(1)
+if state == 'offline':
+    sys.stderr.write('ERROR: (gcloud.auth) There was a problem refreshing your credentials\\nTransportError: proxy refused\\n')
+    sys.exit(1)
+if state == 'unreadable':
+    print('not a timestamp')
+    sys.exit(0)
+left = {'fresh': 3600, 'closing': 600}[state]
+print((datetime.now(timezone.utc) + timedelta(seconds=left)).replace(tzinfo=None).isoformat(sep=' '))
+""") | {"GOOGLE_APPLICATION_CREDENTIALS": "/ambient/service-account.json"}
+        self.assertEqual(self.cli("run", "aneon", env=env | {"ADC": "fresh"}).stdout, b"launched\n")
+        result = self.cli("run", "aneon", env=env | {"ADC": "unreadable"})
+        self.assertEqual(result.stdout, b"launched\n")
+        self.assertIn(b"could not read the Google login's expiry", result.stderr)
+        for state, message in (("closing", rb"login expires in \d+ minutes"), ("expired", rb"need reauthentication")):
+            with self.subTest(state=state):
+                result = self.cli("run", "aneon", env=env | {"ADC": state}, expected_status=2)
+                self.assertRegex(result.stderr, message)
+                self.assertIn(b"gcloud auth application-default login", result.stderr)
+                self.assertEqual(result.stdout, b"")
+        result = self.cli("run", "aneon", env=env | {"ADC": "offline"}, expected_status=2)
+        self.assertIn(b"TransportError: proxy refused", result.stderr)
+        self.assertNotIn(b"need reauthentication", result.stderr)
+        self.assertEqual(result.stdout, b"")
+
+    def test_family_without_a_previous_shortcut_needs_only_a_current_choice(self):
+        self.render_policy("work")
+        snap = self.refresh({"pi-vertex": {"models": [
+            {"id": "gemini-4-neon", "provider": "google-vertex", "default_effort": "medium", "efforts": ["medium", "high"]}]}})
+        keys = {row["family"]: key for key, row in snap["candidates"].items()}
+        choice = {"reason": "The only model of that name.", "sources": ["catalog descriptions"]}
+        self.selection.write_text(json.dumps({"snapshot_id": snap["snapshot_id"],
+                                              "families": {"neon": choice | {"current": keys["neon"]}}}))
+        self.commit()
+        self.assertEqual(json.loads(self.cli("show", "aneon").stdout)["model"], "gemini-4-neon")
+        self.selection.write_text(json.dumps({"snapshot_id": snap["snapshot_id"],
+                                              "families": {"gemini": choice | {"current": keys["gemini"]}}}))
+        result = self.commit(expected_status=2)
+        self.assertIn(b"gemini/previous: provide a candidate or an explicit error", result.stderr)
 
     def test_pi_choice_can_use_same_model_thinking_on_an_included_external_harness(self):
         catalogs = self.gpt_catalog() | {"pi": {"models": [
@@ -525,7 +627,8 @@ export class ModelRuntime {
       throw new Error('Discovery must be offline with telemetry disabled');
     return { getAvailableSnapshot: () => [
       {id: 'gpt-6-astra', provider: 'openai-codex', name: 'Frontier'},
-      {id: 'gpt-7-astra', provider: 'openrouter', name: 'API frontier'}],
+      {id: 'gpt-7-astra', provider: 'openrouter', name: 'API frontier'},
+      ...(process.env.GOOGLE_CLOUD_API_KEY ? [] : [{id: 'gemini-4-neon', provider: 'google-vertex', name: 'Neon'}])],
       isUsingSubscription: (provider) => provider === 'openai-codex' };
   }
 }
@@ -547,6 +650,15 @@ export const clampThinkingLevel = (model, level) => level;
         rows = list(json.loads(result.stdout)["candidates"].values())
         self.assertEqual([(r["id"], r["access"], r["default_effort"]) for r in rows],
                          [("gpt-6-astra", "included", "high")])
+        self.render_policy("work", agents=["pi"])
+        for required in ("pi-acp", "gcloud"):
+            (binary.parent / required).write_text("#!/bin/sh\nexit 1\n")
+            (binary.parent / required).chmod(0o700)
+        result = self.cli("refresh", env={"PATH": str(binary.parent) + os.pathsep + self.env["PATH"],
+                                          "GOOGLE_CLOUD_API_KEY": "personal-key"})
+        rows = json.loads(result.stdout)["candidates"].values()
+        self.assertEqual({(r["route"], r["provider"], r["id"], r["access"]) for r in rows},
+                         {("pi-vertex", "google-vertex", "gemini-4-neon", "included")})
 
     def test_gemini_discovery_requires_included_auth_and_disables_reporting(self):
         self.render_policy(agents=["gemini"])
@@ -613,12 +725,11 @@ for line in sys.stdin:
         self.assertIn(b"external authentication", result.stderr)
         self.assertEqual(result.stdout, b"")
 
-    def test_claude_sdk_reports_actual_access_and_preserves_capability_descriptions(self):
-        self.render_policy(agents=["claude"])
+    def fake_claude_sdk(self):
         prefix = self.work / "claude-install"
         binary = prefix / "node_modules/.bin/claude-agent-acp"
         binary.parent.mkdir(parents=True)
-        binary.write_text("#!/bin/sh\nexit 1\n")
+        binary.write_text('#!/bin/sh\necho "launched $ANTHROPIC_MODEL"\n')
         binary.chmod(0o700)
         adapter = prefix / "node_modules/@agentclientprotocol/claude-agent-acp"
         adapter.mkdir(parents=True)
@@ -629,22 +740,31 @@ for line in sys.stdin:
         (sdk / "index.js").write_text('''
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+const accounts = {
+  subscription: { apiProvider: 'firstParty', apiKeySource: 'none', subscriptionType: 'max' },
+  api: { apiProvider: 'firstParty', apiKeySource: 'user', subscriptionType: 'max' },
+  gateway: { tokenSource: 'apiKeyHelper', apiProvider: 'firstParty' },
+  vertex: { apiProvider: 'vertex' },
+  enterprise: { apiProvider: 'gateway' },
+};
 export function query({ options }) {
   if (process.env.DISABLE_TELEMETRY !== '1' || process.env.DISABLE_ERROR_REPORTING !== '1')
     throw new Error('Reporting must be disabled');
   return {
-    accountInfo: async () => process.env.AUTH_KIND === 'api' ||
-      (options.settingSources.includes('project') && options.settingSources.includes('local') &&
-       existsSync(join(options.cwd, '.claude/settings.local.json')))
-      ? { apiProvider: 'firstParty', apiKeySource: 'user', subscriptionType: 'max' }
-      : { apiProvider: 'firstParty', apiKeySource: 'none', subscriptionType: 'max' },
+    accountInfo: async () => options.settingSources.includes('project') && options.settingSources.includes('local') &&
+      existsSync(join(options.cwd, '.claude/settings.local.json'))
+      ? accounts.api : accounts[process.env.AUTH_KIND ?? 'subscription'],
     supportedModels: async () => [{value:'fable', resolvedModel:'claude-fable-5-1',
       description:'Research flagship', supportsEffort:true, supportedEffortLevels:['medium','high']}],
     close() {},
   };
 }
 ''')
-        env = {"PATH": str(binary.parent) + os.pathsep + self.env["PATH"], "DISABLE_TELEMETRY": "0"}
+        return {"PATH": str(binary.parent) + os.pathsep + self.env["PATH"], "DISABLE_TELEMETRY": "0"}
+
+    def test_claude_sdk_reports_actual_access_and_preserves_capability_descriptions(self):
+        self.render_policy(agents=["claude"])
+        env = self.fake_claude_sdk()
         result = self.cli("refresh", env=env)
         candidate = next(iter(json.loads(result.stdout)["candidates"].values()))
         self.assertEqual((candidate["description"], candidate["access"]), ("Research flagship", "included"))
@@ -662,6 +782,52 @@ export function query({ options }) {
         result = self.cli("run", "afable", env=env, cwd=project, expected_status=2)
         self.assertIn(b"access source changed", result.stderr)
         self.assertEqual(result.stdout, b"")
+        for employer_account in ("gateway", "vertex", "enterprise"):
+            with self.subTest(account=employer_account):
+                result = self.cli("refresh", "--allow-paid", env=env | {"AUTH_KIND": employer_account},
+                                  expected_status=2)
+                self.assertIn("account access source", json.loads(result.stdout)["problems"]["claude"])
+
+    def test_work_claude_route_follows_the_provider_user_settings_select(self):
+        policy = self.render_policy("work", agents=["claude"])
+        self.assertEqual(policy["declared"], ["claude-work"])
+        self.assertNotIn("gcloud", policy["routes"]["claude-work"]["requires"])
+        env = self.fake_claude_sdk()
+        for employer_account in ("gateway", "vertex", "enterprise"):
+            with self.subTest(account=employer_account):
+                result = self.cli("refresh", env=env | {"AUTH_KIND": employer_account})
+                candidate = next(iter(json.loads(result.stdout)["candidates"].values()))
+                self.assertEqual((candidate["route"], candidate["access"]), ("claude-work", "included"))
+        for personal_account in ("subscription", "api"):
+            with self.subTest(account=personal_account):
+                result = self.cli("refresh", "--allow-paid", env=env | {"AUTH_KIND": personal_account},
+                                  expected_status=2)
+                self.assertIn("account access source", json.loads(result.stdout)["problems"]["claude-work"])
+        snap = json.loads(self.cli("refresh", env=env | {"AUTH_KIND": "gateway"}).stdout)
+        self.decide(snap, {"fable": (("claude-work", "claude-fable-5-1"), None)})
+        self.commit()
+        argv = json.loads(self.report.read_text())["shortcuts"]["afable"]["argv"]
+        self.assertEqual([arg for arg in argv if "CLAUDE_CODE_USE_VERTEX" in arg], [])
+        for employer_account in ("gateway", "vertex"):
+            with self.subTest(launch=employer_account):
+                result = self.cli("run", "afable", env=env | {"AUTH_KIND": employer_account})
+                self.assertEqual(result.stdout, b"launched claude-fable-5-1\n")
+        result = self.cli("run", "afable", env=env | {"AUTH_KIND": "subscription"}, expected_status=2)
+        self.assertIn(b"access source changed", result.stderr)
+        self.assertEqual(result.stdout, b"")
+
+    def test_family_no_declared_route_serves_names_the_routes_instead_of_blaming_the_selection(self):
+        self.render_policy(agents=["codex", "claude"])
+        snap = self.refresh(self.gpt_catalog())
+        self.decide(snap, {"gpt": (("codex", "gpt-6-astra"), ("codex", "gpt-6.1-sol"))})
+        self.commit()
+        result = self.cli("show", "afable", expected_status=2)
+        self.assertIn(b"afable: no eligible fable model on the declared routes (codex, claude)", result.stderr)
+        self.assertIn(b"--allow-paid", result.stderr)
+        self.decide(snap, {})
+        self.commit()
+        result = self.cli("show", "agpt", expected_status=2)
+        self.assertIn(b"gpt/current: selection required from calling agent", result.stderr)
 
     def test_missing_dependency_reports_unavailable_without_overwriting_selection(self):
         self.select_gpt()

@@ -7,8 +7,8 @@ CATALOGUE = tomllib.loads((ROOT / "home/.chezmoidata/agents.toml").read_text())[
 MATRIX = {
     "personal": ["claude", "codex", "omp", "pi", "gemini"],
     "homelab": ["claude", "codex", "omp", "pi", "gemini"],
-    "work": ["claude", "cursor-agent", "pi"],
-    "devbox": ["claude", "cursor-agent", "omp", "pi"],
+    "work": ["claude", "pi"],
+    "devbox": ["claude", "omp", "pi"],
     "ci": [],
 }
 
@@ -47,10 +47,11 @@ class AgentCatalogueTests(RepoTestCase):
 
     def test_agent_config_is_ignored_where_the_agent_is_not_selected(self):
         cases = (
-            ("personal", {}, {".cursor/cli-config.json"}),
-            ("work", {}, {".codex"}),
-            ("ci", {}, {".codex", ".cursor/cli-config.json", ".pi"}),
-            ("work", {"machines_local": {"agent_clis": ["claude", "cursor-agent"]}}, {".codex", ".pi"}),
+            ("personal", {}, {".cursor/cli-config.json", ".agents/bin/cursor-acp"}),
+            ("work", {}, {".codex", ".cursor/cli-config.json", ".agents/bin/cursor-acp"}),
+            ("ci", {}, {".codex", ".cursor/cli-config.json", ".agents/bin/cursor-acp", ".pi", ".agents/bin/pi-rpc"}),
+            ("work", {"machines_local": {"agent_clis": ["claude", "cursor-agent"]}},
+             {".codex", ".pi", ".agents/bin/pi-rpc"}),
         )
         gated = {path for entry in CATALOGUE.values() for path in entry.get("config_paths", [])}
         for machine, data, expected in cases:
@@ -61,6 +62,11 @@ class AgentCatalogueTests(RepoTestCase):
     def test_plugin_hooks_reconcile_only_plugin_capable_selected_agents(self):
         hook = "home/.chezmoiscripts/run_onchange_after_36-agent-plugins.sh.tmpl"
         rendered = self.render(hook, "work", data={"machines_local": {"run_install_scripts": True}}).decode()
+        self.assertIn('agents="$agents --agent claude"', rendered)
+        self.assertNotIn("--agent cursor-agent", rendered)
+        self.assertNotIn("--agent pi", rendered)
+        rendered = self.render(hook, "work", data={"machines_local": {
+            "run_install_scripts": True, "agent_clis": ["claude", "cursor-agent", "pi"]}}).decode()
         self.assertIn('agents="$agents --agent claude"', rendered)
         self.assertIn('agents="$agents --agent cursor-agent"', rendered)
         self.assertNotIn("--agent pi", rendered)

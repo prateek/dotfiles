@@ -16,6 +16,7 @@ const { query } = await import(pathToFileURL(require.resolve("@anthropic-ai/clau
 let finish;
 const wait = new Promise((resolve) => { finish = resolve; });
 const accountOnly = process.argv.includes("--account-only");
+const employer = process.argv.includes("--employer");
 const session = query({
   prompt: (async function* () { await wait; })(),
   options: { cwd: process.cwd(), settingSources: accountOnly ? ["user", "project", "local"] : ["user"],
@@ -23,11 +24,14 @@ const session = query({
 });
 try {
   const account = await session.accountInfo();
-  const vertex = process.env.CLAUDE_CODE_USE_VERTEX === "1";
   const apiKey = account.apiKeySource && account.apiKeySource !== "none";
   const firstParty = !account.apiProvider || account.apiProvider === "firstParty";
-  const access = vertex
-    ? (["vertex", "anthropicGoogleCloud"].includes(account.apiProvider) ? "included" : "unknown")
+  // An employer route trusts the provider the SDK reports, never this process's
+  // own environment: user settings can select a different provider in the child.
+  const employerAccess = ["vertex", "anthropicGoogleCloud", "gateway"].includes(account.apiProvider) ||
+    (firstParty && account.tokenSource === "apiKeyHelper");
+  const access = employer
+    ? (employerAccess ? "included" : "unknown")
     : (firstParty && apiKey ? "paid" : firstParty && account.subscriptionType ? "included" : "unknown");
   const models = accountOnly ? [] : await session.supportedModels();
   process.stdout.write(JSON.stringify({ access, models: models.map((model) => ({

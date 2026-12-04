@@ -1,6 +1,6 @@
 ---
 name: acpx
-description: Delegate a task, review, or second opinion to another model by shortcut (agpt, pgpt, agptx, pgptx, agptw, aopus, popus, afable, pfable, agemini, pgemini), by model name, or as a hand-off the user wants done outside this session. Load it before spawning that subagent; it resolves the exact model, then runs a compatible native subagent or an external acpx session.
+description: Delegate a task, review, or second opinion to another model by shortcut (agpt, pgpt, agptx, pgptx, agptw, aopus, popus, afable, pfable, agemini, pgemini, aneon, aargon, acarbon, ahydrogen), by model name, or as a hand-off the user wants done outside this session. Load it before spawning that subagent; it resolves the exact model, then runs a compatible native subagent or an external acpx session.
 argument-hint: "[-m|--model agptx] [-w|--write] [--allow-paid] [--refresh] [--inline] <task> [-- <acpx flags>]"
 ---
 
@@ -43,7 +43,9 @@ Unsupported increments and missing lower tiers fail explicitly. `agptw` aliases
 `~/.agents/plugins/plugins/core/skills/writing-for-humans/SKILL.md` for writing.
 
 Families are GPT (`agpt`/`pgpt`), Opus (`aopus`/`popus`), Fable
-(`afable`/`pfable`), and Gemini (`agemini`/`pgemini`). Choose `agpt` for a general
+(`afable`/`pfable`), and Gemini (`agemini`/`pgemini`). `aneon`, `aargon`,
+`acarbon`, and `ahydrogen` name one Gemini model each; they take the `x` steps
+and have no `p` form. Choose `agpt` for a general
 request without a named model, and `pgpt` for writing. Use only harnesses selected
 by this machine's `agent_clis`. Included subscription or employer access is the
 default candidate pool; metered APIs require explicit `--allow-paid`.
@@ -116,6 +118,8 @@ make them:
   file and ran a shell command under `--deny-all`. `--no-terminal` changed
   nothing either, because it never called `terminal/create`.
 - **Codex** (`codex-acp`) asks.
+- **Pi** (pi-acp 0.0.35, pi 1.3.0, acpx 0.19.5, probed 2026-12-03) asked
+  nothing: it ran shell commands under `--non-interactive-permissions deny`.
 
 Choose the flag from `-w`. With `-w`, launch with `--approve-all`. Without it,
 launch with `--non-interactive-permissions deny`: on Cursor that refuses every
@@ -283,11 +287,17 @@ final result, follow its [recovery procedure](references/harness-lanes.md#recove
 - Codex shortcuts set the exact model and resolved thinking through `CODEX_CONFIG` JSON.
   `codex-acp` ignores `-c` during ACP startup.
 - Claude shortcuts set exact model and effort in their environment, including
-  the backing ID for a normalized model alias. Work routes through Vertex;
-  non-work prefers subscription access.
+  the backing ID for a normalized model alias. On work machines the provider
+  comes from the user's Claude settings, the employer's gateway or Vertex;
+  elsewhere subscription access is preferred.
 - Direct APIs, OpenRouter, and local providers use `omp acp` with an
-  explicit provider and model. Pi discovery supports native children; it has no
-  installed ACP adapter. Gemini uses `gemini --acp` when compatible.
+  explicit provider and model. Pi discovery supports native children. On work
+  machines Pi's Vertex route also launches externally through `pi-acp`, with a
+  shim that pins the provider, model, and thinking level. That route refuses
+  to launch when the Google application-default login has expired or has
+  under 30 minutes left; ask the user to run
+  `gcloud auth application-default login`. Gemini uses `gemini --acp` when
+  compatible.
 - Claude ACP sees user plugin skills only when
   `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` reaches its shell environment.
 - Local preference preserves the requested model family. A local open model
@@ -304,8 +314,9 @@ sessions.
 ## Prerequisites and cleanup
 
 - Install `acpx` through mise as `npm:acpx`.
-- Authenticate for the resolved route: Cursor, Claude subscription or Vertex,
-  Codex subscription, or the selected omp provider.
+- Authenticate for the resolved route: Cursor, Claude subscription, the
+  employer's gateway or Vertex on a work machine, Codex subscription, or the
+  selected omp provider.
 - Scope cleanup to the prompt-file slug. A broad process kill can stop
   cursor-agent's shared authentication worker while status still reports a
   valid login.

@@ -33,8 +33,8 @@ class CursorConfigTests(RepoTestCase):
     def test_config_is_managed_only_when_cursor_cli_is_selected(self):
         for machine_type, data, ignored in (
             ("personal", {}, True),
-            ("work", {}, False),
-            ("work", {"machines_local": {"agent_clis": ["claude"]}}, True),
+            ("work", {}, True),
+            ("work", {"machines_local": {"agent_clis": ["claude", "cursor-agent"]}}, False),
         ):
             with self.subTest(machine_type=machine_type, data=data):
                 lines = self.render("home/.chezmoiignore", machine_type, data=data).decode().splitlines()

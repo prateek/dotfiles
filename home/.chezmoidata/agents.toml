@@ -15,6 +15,8 @@
 #   harness       ACP harness provided by this agent (when supported)
 #   packages      agent-native packages in load order (pi: settings.json sources;
 #                 pin with the source's own @version or @ref); dotpkgs manages them
+#   retired_packages  agent-native packages apply removes from live settings; drop an
+#                 entry once no machine carries it
 
 [agents.claude]
 binary = "claude"
@@ -36,7 +38,7 @@ harness = "codex"
 [agents.cursor-agent]
 binary = "cursor-agent"
 install = "native-hook"                     # run_after_07-cursor-agent
-config_paths = [".cursor/cli-config.json"]
+config_paths = [".cursor/cli-config.json", ".agents/bin/cursor-acp"]
 orca = "cursor"
 plugins = true                              # skills linked into ~/.cursor/skills
 harness = "cursor"
@@ -53,19 +55,20 @@ harness = "omp"
 binary = "pi"
 install = "mise"
 mise = "npm:@earendil-works/pi-coding-agent"
-config_paths = [".pi"]
+adapters = ["mise:npm:pi-acp"]
+config_paths = [".pi", ".agents/bin/pi-rpc"]
 orca = "pi"
-# The Cursor SDK bridge needs its runtime peers listed before it.
+# Extensions need their runtime peers listed before them.
 packages = [
   "npm:@earendil-works/pi-ai",
   "npm:@earendil-works/pi-coding-agent",
   "npm:@earendil-works/pi-tui",
   "npm:pi-claude-marketplace",
-  "npm:pi-cursor-sdk",
   "npm:typebox",
   "npm:pi-vim",
   "npm:pi-statusline",
 ]
+retired_packages = ["npm:pi-cursor-sdk"]
 
 [agents.gemini]
 binary = "gemini"

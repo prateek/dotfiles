@@ -6,7 +6,7 @@ from tests.support.python import ROOT, RepoTestCase
 class PiConfigTests(RepoTestCase):
     packages = [
         "npm:@earendil-works/pi-ai", "npm:@earendil-works/pi-coding-agent", "npm:@earendil-works/pi-tui",
-        "npm:pi-claude-marketplace", "npm:pi-cursor-sdk", "npm:typebox", "npm:pi-vim", "npm:pi-statusline",
+        "npm:pi-claude-marketplace", "npm:typebox", "npm:pi-vim", "npm:pi-statusline",
     ]
     vim = {"clipboardMirror": "yank", "modeColors": {"insert": "borderMuted", "normal": "borderAccent", "ex": "warning"},
            "syncBorderColorWithMode": True}
@@ -16,7 +16,7 @@ class PiConfigTests(RepoTestCase):
     def test_dependency_order_and_nested_merge_preserve_user_preferences(self):
         modify = self.modifier("home/dot_pi/agent/modify_settings.json.tmpl")
         current = {
-            "npmCommand": ["npm"], "packages": ["npm:pi-cursor-sdk", "npm:pi-vim", "npm:custom-package"],
+            "npmCommand": ["npm"], "packages": ["npm:pi-cursor-sdk@0.5.3", "npm:pi-vim", "npm:custom-package"],
             "provider": "openai", "model": "user-model", "theme": "user-owned",
             "piVim": {"clipboardMirror": "all", "modeColors": {"visual": "borderStrong"},
                       "modeChange": {"insert": "printf insert", "normal": "printf normal"}},
@@ -49,6 +49,13 @@ class PiConfigTests(RepoTestCase):
                                 "git:github.com/owner/other@v1", "npm:custom"]}
         result = self.command(modify, json.dumps(current).encode())
         self.assertEqual(json.loads(result.stdout)["packages"], managed + ["git:github.com/owner/other@v1", "npm:custom"])
+
+    def test_retired_packages_leave_live_settings_whatever_their_pin(self):
+        modify = self.modifier("home/dot_pi/agent/modify_settings.json.tmpl", data={"agents": {"pi": {
+            "packages": ["npm:pi-vim"], "retired_packages": ["npm:old-bridge", "git:github.com/owner/gone"]}}})
+        current = {"packages": ["npm:old-bridge@1.2.3", {"source": "git:github.com/owner/gone@v1"}, "npm:custom"]}
+        result = self.command(modify, json.dumps(current).encode())
+        self.assertEqual(json.loads(result.stdout)["packages"], ["npm:pi-vim", "npm:custom"])
 
     def test_marketplace_schema_and_enable_policy_match_claude(self):
         path = "home/dot_pi/agent/claude-plugins.json.tmpl"

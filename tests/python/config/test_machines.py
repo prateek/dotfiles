@@ -44,14 +44,14 @@ class MachineFeaturesTests(RepoTestCase):
                 "pin_hostname": False,
                 "touchid_sudo": True,
                 "groups": ["core", "mac-desktop", "ai-agent-apps", "developer-tools", "mac-developer-tools", "work-apps", "forks"],
-                "agent_clis": ["claude", "cursor-agent", "pi"],
+                "agent_clis": ["claude", "pi"],
                 "private_overlay": True, "elevation": "jamf-self-service", "granola_mcp": False,
                 "tls_inspection": True, "mcp_gateway_browser_hook": True,
                 "devbox_orca_tunnel": True,
             },
             "devbox": {
                 "groups": ["devbox"],
-                "agent_clis": ["claude", "cursor-agent", "omp", "pi"],
+                "agent_clis": ["claude", "omp", "pi"],
                 "apply_macos_defaults": False, "agent_assets_synced": True, "git_config_xdg": True,
             },
         }

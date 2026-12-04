@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Machine model discovery, agent-selected capability shortcuts, native delegation, access policy, and cache diagnostics."
 created: 2026-09-22
-updated: 2026-10-19
+updated: 2026-12-03
 related:
   - ../research/cursor-acp-model-selection.md
   - ../adr/0056-agent-selected-model-routing.md
@@ -26,6 +26,9 @@ next lower capability tier. A lower version number is not necessarily less
 intelligent; picker order and price are not capability rankings. No committed
 model list or tier ranking determines these choices.
 
+`aneon`, `aargon`, `acarbon`, and `ahydrogen` select the newest Gemini model
+of that name. They take the `x` steps and have no `p` counterpart.
+
 Unsuffixed names use the selected model's harness default thinking. Each `x`
 advances one supported level above that default, retaining the same model.
 The helper orders advertised supported levels using the effort vocabulary in
@@ -38,7 +41,9 @@ The calling agent compares descriptions, capability metadata, and upgrade
 information across eligible harnesses. It can consult current producer guidance
 or [Artificial Analysis](https://artificialanalysis.ai) when needed. It records
 a brief decision and evidence sources alongside the exact advertised candidate
-IDs. Unresolved rankings and unavailable lower tiers reject explicitly.
+IDs. Unresolved rankings and unavailable lower tiers reject explicitly. A family
+the selection omits because no declared route returned a model for it rejects
+with an error naming those routes.
 The helper validates candidate membership and structural evidence; semantic
 selection quality remains the calling agent's responsibility.
 
@@ -51,10 +56,14 @@ outside that list do not become eligible. There is no separate `acpx_routes`
 allowlist or family-specific route ordering. Adding a selected agent without
 an adapter contract makes no unsupported catalog claims.
 
-Claude uses the existing Vertex route on work machines and subscription access
-elsewhere. Cursor is included only where `cursor-agent` is selected. Pi queries
+On work machines Claude uses an employer route. That route takes its provider
+from the user's Claude settings, the employer's gateway or Vertex, counts either
+as included, and rejects a personal login. Elsewhere Claude uses subscription
+access. Cursor is included only where `cursor-agent` is selected. Pi queries
 its authenticated model runtime and reports whether its actual credential uses
-subscription access. Omp's OpenAI subscription provider (`openai-codex`) is
+subscription access. On work machines Pi's `google-vertex` provider is an
+employer route too: Pi keeps the project and location in its own credential
+store, and those rows count as included. Omp's OpenAI subscription provider (`openai-codex`) is
 separated from its metered `openai` API provider.
 
 Omp's Anthropic subscription classification remains incomplete. Its model JSON
@@ -88,11 +97,13 @@ Claude. Existing provider configuration and credentials remain externally owned.
 - Claude uses the adapter's installed SDK for concrete model IDs, descriptions,
   aliases, and supported effort. Missing default effort can be established by
   the calling agent from version-matched configuration/docs and recorded with
-  sources. Launch pins both the exact ID and its backing alias, preserves Vertex
-  settings on work, and clears ambient API credentials for subscription routes.
-  SDK account metadata distinguishes subscriptions, active API keys, and Vertex
-  without recording account identity. External launch rechecks that access source
-  in acpx's task directory with the adapter's user, project, and local settings.
+  sources. Launch pins both the exact ID and its backing alias and clears
+  ambient API credentials. The employer route leaves the provider to the user's
+  settings, so a switch between gateway and Vertex keeps a selection valid.
+  SDK account metadata distinguishes subscriptions, active API keys, a gateway
+  token helper, and Vertex without recording account identity. External launch
+  rechecks that access source in acpx's task directory with the adapter's user,
+  project, and local settings.
 - Cursor retains unqualified default variants, explicit effort variants,
   descriptions, and default markers. Existing generated plugin roots are passed
   through `--add-dir`; absent directories are omitted. Launch runs through
@@ -115,8 +126,15 @@ Claude. Existing provider configuration and credentials remain externally owned.
 - Pi's helper uses its installed `ModelRuntime`, read-only credential storage,
   and actual subscription classification. It reads cached catalogs with network
   refresh disabled and disables Pi telemetry. Its installed runtime supplies
-  supported/default thinking. Pi has no installed ACP adapter, so these candidates
-  require compatible native delegation.
+  supported/default thinking. The generic Pi route is native-only, so its
+  candidates require compatible native delegation. The work `pi-vertex` route
+  launches through `pi-acp`. The adapter passes Pi no model flags, so it starts
+  `~/.agents/bin/pi-rpc` ([source](../../scripts/acpx/pi-rpc)), which adds the
+  selected provider, model, and thinking level. `pi update --models` refreshes
+  the cached catalog that discovery reads. Launch first checks the Google
+  application-default login and refuses when it has expired or has under 30
+  minutes left, because the route would otherwise fail mid-run;
+  `gcloud auth application-default login` renews it.
 - Gemini introspects `gemini --acp` where available. Discovery disables telemetry
   and traces and requires usage statistics already disabled in user settings.
   The included route requires an `oauth-personal` login and clears API-key

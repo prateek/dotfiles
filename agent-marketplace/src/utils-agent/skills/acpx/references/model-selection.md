@@ -38,7 +38,8 @@ Choose current and previous models for each family with sufficient evidence:
    a stronger API-only model may displace a weaker included model. Choose model
    capability before its harness. For equivalent models prefer included access,
    then a compatible native route, then a subscription ACP
-   harness over an API wrapper. A pi-only choice needs a compatible native tool.
+   harness over an API wrapper. A choice on a native-only Pi route needs a
+   compatible native tool.
 3. Read harness defaults and supported thinking from the snapshot. When a default
    is missing, consult installed version-matched harness configuration/docs and
    supply a sourced `current_default_effort` or `previous_default_effort` if
@@ -76,6 +77,9 @@ replace every key and source with actual snapshot evidence:
 
 For an unresolved slot use `null` and `current_error` or `previous_error`.
 Families omitted from the decision reject instead of borrowing another family.
+Omit a family that has no candidate in the snapshot: its shortcuts then report
+that no declared route returned a model, and name the routes. A family with no
+`p` shortcut, such as the per-model Gemini families, needs only `current`.
 Resolve all discoverable families with adequate evidence to avoid leaving other
 shortcuts unnecessarily unavailable. Do not manufacture a previous tier when
 only one model is available.

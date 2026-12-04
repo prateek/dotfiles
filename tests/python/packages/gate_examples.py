@@ -31,6 +31,7 @@ MANAGED = {
         '.local/bin/wiki-sessions-sync',
     ),
     'work': (
+        '.agents/bin/pi-rpc',
         'Library/Preferences/com.zimengxiong.winmux.plist',
         '.local/bin/winmux-rows',
         '.config/ghostty',
@@ -45,7 +46,6 @@ MANAGED = {
         '.local/bin/corp-ca-gui-env',
         'Library/LaunchAgents/com.prateek.gui-corp-ca.plist',
         '.pi/agent/settings.json',
-        '.cursor/cli-config.json',
         '.local/bin/devbox-orca-tunnel',
         'Library/LaunchAgents/com.prateek.devbox-orca-tunnel.plist',
     ),
@@ -71,6 +71,8 @@ UNMANAGED = {
         'Library/LaunchAgents/com.prateek.gui-corp-ca.plist',
         '.local/bin/devbox-orca-tunnel',
         'Library/LaunchAgents/com.prateek.devbox-orca-tunnel.plist',
+        '.cursor/cli-config.json',
+        '.agents/bin/cursor-acp',
     ),
     'ci': (
         '.config/cmux',
@@ -116,6 +118,8 @@ UNMANAGED = {
         '.codex/skills',
         '.config/mcporter',
         '.config/mise/conf.d/mcporter.toml',
+        '.cursor/cli-config.json',
+        '.agents/bin/cursor-acp',
     ),
     'homelab': (
         '.config/ghostty',
@@ -142,6 +146,8 @@ IGNORED = {
         '.codex',
         '.config/mcporter',
         '.config/mise/conf.d/mcporter.toml',
+        '.cursor/cli-config.json',
+        '.agents/bin/cursor-acp',
     ),
     'homelab': (
         'Library/Preferences/com.zimengxiong.winmux.plist',

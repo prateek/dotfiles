@@ -7,7 +7,8 @@
 
 The npm command and telemetry opt-outs are managed directly. Managed packages
 come from the pi entry in .chezmoidata/agents.toml, in order, and replace live
-entries for the same package; other live entries are kept. Unrelated live preferences
+entries for the same package; its retired packages are removed; other live
+entries are kept. Unrelated live preferences
 such as provider, model, theme, changelog state, and trust decisions pass through
 untouched.
 """
@@ -16,6 +17,7 @@ import sys
 
 NPM_COMMAND = ["mise", "exec", "node", "--", "npm"]
 REQUIRED_PACKAGES = {{ .agents.pi.packages | toJson }}
+RETIRED_PACKAGES = {{ dig "retired_packages" (list) .agents.pi | toJson }}
 PI_VIM_SETTINGS = {
     "clipboardMirror": "yank",
     "modeColors": {
@@ -68,8 +70,8 @@ current.update(TELEMETRY_SETTINGS)
 packages = current.get("packages")
 if not isinstance(packages, list):
     packages = []
-managed = {identity(package) for package in REQUIRED_PACKAGES}
-packages = REQUIRED_PACKAGES + [package for package in packages if identity(package) not in managed]
+dropped = {identity(package) for package in REQUIRED_PACKAGES + RETIRED_PACKAGES}
+packages = REQUIRED_PACKAGES + [package for package in packages if identity(package) not in dropped]
 current["packages"] = packages
 pi_vim = current.get("piVim")
 if not isinstance(pi_vim, dict):

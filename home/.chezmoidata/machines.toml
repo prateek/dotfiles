@@ -158,7 +158,7 @@ groups = ["core", "mac-desktop", "ai-agent-apps", "developer-tools", "mac-develo
 touchid_sudo = true
 private_overlay = true
 elevation = "jamf-self-service"
-agent_clis = ["claude", "cursor-agent", "pi"]
+agent_clis = ["claude", "pi"]
 agent_session_wiki = true
 agent_session_wiki_sparse = true
 tls_inspection = true
@@ -181,7 +181,7 @@ apply_macos_defaults = false
 system_activates_mise = true
 agent_assets_synced = true
 git_config_xdg = true
-agent_clis = ["claude", "cursor-agent", "omp", "pi"]
+agent_clis = ["claude", "omp", "pi"]
 
 # Personal daily-driver MacBook.
 [machines.host.prateek-personal-mbp]

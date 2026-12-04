@@ -2,6 +2,7 @@
 """Discover machine model catalogs and validate selections supplied by the calling agent."""
 
 import argparse
+from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -22,6 +23,9 @@ LEGACY_ALIASES = {"agpt", "agptx", "agptw", "aopus", "aopusx", "afable", "afable
 # Reports bake launch argv at commit time; bump this when launch() changes that
 # contract so an existing selection is re-made instead of executed as cached.
 LAUNCH_VERSION = 2
+# Google caps a user token at the account's reauthentication deadline, so its
+# lifetime drops below an hour only when that deadline is under an hour away.
+GOOGLE_LOGIN_MIN_SECONDS = 1800
 
 
 class RoutingError(Exception):
@@ -43,6 +47,8 @@ def validate(policy):
         route = policy["routes"][name]
         if route["agent"] not in policy["agent_clis"]:
             raise RoutingError(f"{name}: agent is not selected in agent_clis")
+        if route.get("credential_check") not in (None, "google-adc"):
+            raise RoutingError(f"{name}: unknown credential check")
     spec = policy["models"]
     if not 0 < spec["ttl_seconds"] <= spec["stale_seconds"]:
         raise RoutingError("invalid cache lifetime")
@@ -199,6 +205,8 @@ def claude_models(route, account_only=False):
     env = route_environment(route)
     env["ACPX_CLAUDE_INCLUDE_USER_SETTINGS"] = "1"
     argv = ["node", str(helper), str(executable)]
+    if route.get("employer"):
+        argv.append("--employer")
     if account_only:
         argv.append("--account-only")
     result = json.loads(command(argv, env=env, cwd=Path.cwd() if account_only else None))
@@ -297,6 +305,31 @@ def check_gemini_access(cwd=None):
             raise RoutingError(f"{path}: Gemini external authentication cannot establish included access")
 
 
+def check_google_login(env):
+    fix = "run `gcloud auth application-default login`"
+    try:
+        proc = subprocess.run(["gcloud", "auth", "application-default", "print-access-token",
+                               "--format=value(expiry.datetime)"], env=env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        raise RoutingError("gcloud is required to check the Google application-default login") from None
+    except subprocess.TimeoutExpired:
+        raise RoutingError("Google application-default login check timed out") from None
+    if proc.returncode:
+        if re.search(r"invalid_rapt|invalid_grant|[Rr]eauthentication", proc.stderr):
+            raise RoutingError(f"Google application-default credentials need reauthentication; {fix}")
+        reason = next((line.strip() for line in reversed(proc.stderr.splitlines()) if line.strip()), "no output")
+        raise RoutingError(f"Google application-default login check failed: {reason}")
+    try:
+        expiry = datetime.fromisoformat(proc.stdout.strip()).replace(tzinfo=timezone.utc)
+    except ValueError:
+        print("acpx: could not read the Google login's expiry; continuing without the check", file=sys.stderr)
+        return
+    remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
+    if remaining < GOOGLE_LOGIN_MIN_SECONDS:
+        raise RoutingError(f"Google application-default login expires in {max(0, int(remaining // 60))} minutes; {fix}")
+
+
 def discover(policy):
     catalogs = {}
     omp = None
@@ -328,7 +361,8 @@ def discover(policy):
             elif source == "cursor":
                 models = cursor_models(route, cursor_config_dir(name))
             elif source == "pi":
-                models = pi_models(route)
+                models = [row for row in pi_models(route)
+                          if not route.get("providers") or row["provider"] in route["providers"]]
             elif source == "gemini":
                 check_gemini_access()
                 session = acp_catalog(["gemini", "--acp"], route_environment(route))
@@ -358,13 +392,15 @@ def snapshot(policy, catalogs, allow_paid=False):
             access = route.get("provider_access", {}).get(row.get("provider"), route["access"])
             if route["catalog"] in ("pi", "codex", "claude"):
                 access = row.get("access", "unknown" if route["catalog"] == "pi" else route["access"])
+            if route.get("employer") and row.get("provider") in route.get("providers", ()):
+                access = "included"
             if access not in ("included", "local", "paid") or (access == "paid" and not allow_paid):
                 continue
             for family, rule in policy["models"]["families"].items():
                 if family not in route["families"] and "*" not in route["families"]:
                     continue
                 if re.fullmatch(rule["pattern"], identifier):
-                    key = digest([name, row.get("provider"), row["id"]])[:24]
+                    key = digest([name, row.get("provider"), row["id"], family])[:24]
                     choices[key] = dict(row, key=key, route=name, harness=route["harness"],
                                         family=family, access=access,
                                         native_only=route.get("native_only", False))
@@ -416,6 +452,13 @@ def launch(policy, model, effort, family):
             if directory.is_dir():
                 command_argv += ["--add-dir", str(directory)]
         command_argv += ["acp"]
+    elif harness == "pi":
+        env.update(PI_ACP_PI_COMMAND=str(Path(policy["launcher"]).with_name("pi-rpc")),
+                   ACPX_PI_PROVIDER=model["provider"], ACPX_PI_MODEL=model["id"])
+        unset.add("ACPX_PI_THINKING")
+        if effort:
+            env["ACPX_PI_THINKING"] = effort
+        command_argv = ["pi-acp"]
     elif harness == "omp":
         command_argv = ["omp", "acp", "--provider", model["provider"], "--model", model["id"]]
         if effort:
@@ -446,6 +489,7 @@ def resolve(policy, catalog, decision):
         raise RoutingError("catalog expired; refresh before selecting")
     choices = catalog["candidates"]
     families = decision.get("families", {})
+    slots = {(profile["family"], profile["selection"]) for profile in policy["models"]["profiles"].values()}
     for family, selected in families.items():
         if family not in policy["models"]["families"]:
             raise RoutingError(f"unknown selected family: {family}")
@@ -456,7 +500,7 @@ def resolve(policy, catalog, decision):
             key = selected.get(slot)
             if key is not None and (key not in choices or choices[key]["family"] != family):
                 raise RoutingError(f"{family}/{slot}: model is not an eligible catalog candidate")
-            if key is None and not selected.get(slot + "_error"):
+            if key is None and not selected.get(slot + "_error") and (family, slot) in slots:
                 raise RoutingError(f"{family}/{slot}: provide a candidate or an explicit error")
             default = selected.get(slot + "_default_effort")
             if default is not None and (key is None or default not in choices[key].get("efforts", [])):
@@ -469,11 +513,16 @@ def resolve(policy, catalog, decision):
                 raise RoutingError(f"{family}: current and previous must be different models")
     shortcuts = {}
     spec = policy["models"]
+    served = {row["family"] for row in choices.values()}
     for alias, profile in spec["profiles"].items() if policy["declared"] else ():
         family, slot, steps = profile["family"], profile["selection"], profile["steps"]
         try:
             selected = families.get(family, {})
             key = selected.get(slot)
+            if key is None and family not in families and family not in served:
+                raise RoutingError(f"no eligible {family} model on the declared routes "
+                                   f"({', '.join(policy['declared'])}); inspect problems, "
+                                   "and note that paid-only models need --allow-paid")
             if key is None:
                 raise RoutingError(selected.get(slot + "_error", f"{family}/{slot}: selection required from calling agent"))
             model = choices[key]
@@ -633,7 +682,7 @@ def main():
             print(json.dumps(selected, indent=2))
             return
         if selected["argv"] is None:
-            raise RoutingError("selected harness supports native delegation only; no ACP adapter is installed")
+            raise RoutingError("selected route supports native delegation only")
         external = policy["routes"][selected["external_route"]]
         current_access = None
         if external["harness"] == "codex":
@@ -642,6 +691,8 @@ def main():
             current_access = claude_models(external, account_only=True)
         elif external["harness"] == "gemini":
             check_gemini_access(Path.cwd())
+        if external.get("credential_check") == "google-adc":
+            check_google_login(route_environment(external))
         if current_access is not None and current_access != selected["external_access"]:
             raise RoutingError("authentication access source changed; refresh before launching")
         os.execvp(selected["argv"][0], selected["argv"])
