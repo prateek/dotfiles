@@ -32,7 +32,7 @@ esac'
   # the state it was left in.
   stub dpkg-query '[[ -s "$ORCA_INSTALLED" ]] || exit 1
 read -r version state <"$ORCA_INSTALLED" || true
-printf "%s %s\\n" "$version" "${state:-installed}"'
+printf "%s %s\\n" "${state:-installed}" "$version"'
   # Serves the manifest while it exists, and the package payload otherwise.
   stub curl 'url="${*: -1}"
 while (($#)); do [[ "$1" != --output ]] || out="$2"; shift; done
@@ -272,6 +272,41 @@ YAML
   assert_output 1
   # The failed update's download stays cached for the next attempt.
   [[ -f "$XDG_CACHE_HOME/orca/9.8.8/orca-ide_9.8.8_amd64.deb" ]]
+}
+
+@test "A failed update leaves a running server alone and keeps its download" {
+  run_bash 0 "$script" start
+  release 9.8.8
+  : >"$RECONCILE_LOG"
+  APT_LOCK_HELD=forever run_bash 1 "$script" start
+  [[ "$stderr" == *"already ready on remote port 6768"* ]]
+  run grep -E '^(tmux (new|kill)-session|orca-ide) ' "$RECONCILE_LOG"
+  assert_failure
+  [[ -f "$deb" && -f "$XDG_CACHE_HOME/orca/9.8.8/orca-ide_9.8.8_amd64.deb" ]]
+}
+
+@test "A withdrawn release finishes the newer install that failed partway" {
+  run_bash 0 "$script" start
+  release 9.8.8
+  APT_FAIL=1 run_bash 1 "$script" start
+  release 9.8.7
+  : >"$RECONCILE_LOG"
+  run_bash 0 "$script" start
+  assert_success
+  [[ "$stderr" == *"latest release 9.8.7 is older than installed 9.8.8; keeping it"* ]]
+  run grep -c "^apt-get .*install -y --reinstall .*orca-ide_9.8.8_amd64.deb$" "$RECONCILE_LOG"
+  assert_output 1
+  run grep -c '^# orca-ide 9.8.8$' "$XDG_STATE_HOME/orca-headless/run"
+  assert_output 1
+}
+
+@test "Pairing after an install that failed partway names the failure" {
+  run_bash 0 "$script" start
+  release 9.8.8
+  APT_FAIL=1 run_bash 1 "$script" pair
+  assert_output ""
+  [[ "$stderr" == *"the Orca update failed, and no installed Orca can serve"* ]]
+  [[ "$stderr" != *"made no pairing offer"* ]]
 }
 
 @test "Pairing after a failed update pairs on the installed Orca" {

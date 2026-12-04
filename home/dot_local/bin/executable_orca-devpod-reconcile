@@ -225,10 +225,10 @@ prune_cache() {
   done
 }
 
-# Prints the orca-ide version dpkg knows and its state: "installed", or
+# Prints the state dpkg has for orca-ide, then its version: "installed", or
 # "unpacked" or "half-configured" after an install that failed partway.
 installed_package() {
-  dpkg-query -W -f='${Version} ${db:Status-Status}\n' orca-ide 2>/dev/null || true
+  dpkg-query -W -f='${db:Status-Status} ${Version}\n' orca-ide 2>/dev/null || true
 }
 
 # Another apt run, such as apt-daily at boot, can hold the dpkg lock for
@@ -239,8 +239,28 @@ apt_get() {
     apt-get -o DPkg::Lock::Timeout=900 "$@"
 }
 
-install_orca() {
+# Installs $deb, a package that passed its checksum before it was cached, as
+# Orca $orca_version over the version in $1, if any.
+install_deb() {
   local -a apt_args=(install -y)
+
+  log_info "installing Orca $orca_version${1:+ over $1}"
+  if [[ -n "$1" ]]; then
+    apt_args+=(--reinstall)
+  fi
+  # The .deb pulls dependencies, and the image's package lists can be stale.
+  # Stale lists fail only a new dependency, and another apt holding the
+  # lists lock fails the update at once, so install anyway.
+  apt_get update -qq ||
+    log_info "could not refresh the package lists; installing with the current ones"
+  apt_get "${apt_args[@]}" "$deb"
+
+  [[ "$(installed_package)" == "installed $orca_version" ]] ||
+    die "Orca $orca_version was not installed"
+  [[ -x "$orca_ide" ]] || die "$orca_ide is not executable"
+}
+
+install_orca() {
   local architecture
   local installed_version="" installed_state=""
 
@@ -249,16 +269,20 @@ install_orca() {
     die "unsupported architecture: $architecture"
 
   resolve_release
-  read -r installed_version installed_state <<<"$(installed_package)"
+  read -r installed_state installed_version <<<"$(installed_package)"
   # Never downgrade unattended: an older build would start on state the newer
   # one wrote. When upstream withdraws a release, keep serving the installed
-  # one until a newer release appears.
-  if [[ -x "$orca_ide" && -n "$installed_version" ]] &&
+  # one until a newer release appears, finishing an install of it that failed
+  # partway from its cached package.
+  if [[ -n "$installed_version" ]] &&
     dpkg --compare-versions "$orca_version" lt "$installed_version"; then
     log_info "latest release $orca_version is older than installed $installed_version; keeping it"
     rm -f "$fetched_manifest"
     orca_version="$installed_version"
     deb="$cache_root/$orca_version/orca-ide_${orca_version}_amd64.deb"
+    if [[ "$installed_state" != installed || ! -x "$orca_ide" ]] && [[ -f "$deb" ]]; then
+      install_deb "$installed_version"
+    fi
     return
   fi
 
@@ -279,22 +303,9 @@ install_orca() {
     mv -f "$fetched_manifest" "$manifest"
   fi
 
-  if [[ "$installed_version $installed_state" != "$orca_version installed" ||
+  if [[ "$installed_state $installed_version" != "installed $orca_version" ||
     ! -x "$orca_ide" ]]; then
-    log_info "installing Orca $orca_version${installed_version:+ over $installed_version}"
-    if [[ -n "$installed_version" ]]; then
-      apt_args+=(--reinstall)
-    fi
-    # The .deb pulls dependencies, and the image's package lists can be stale.
-    # Stale lists fail only a new dependency, and another apt holding the
-    # lists lock fails the update at once, so install anyway.
-    apt_get update -qq ||
-      log_info "could not refresh the package lists; installing with the current ones"
-    apt_get "${apt_args[@]}" "$deb"
-
-    [[ "$(installed_package)" == "$orca_version installed" ]] ||
-      die "Orca $orca_version was not installed"
-    [[ -x "$orca_ide" ]] || die "$orca_ide is not executable"
+    install_deb "$installed_version"
   fi
 }
 
@@ -426,9 +437,9 @@ start_server() {
   update_failed=0
   attempt install_orca
   [[ "$attempt_rc" -eq 0 ]] || update_failed=1
-  read -r orca_version installed_state <<<"$(installed_package)"
+  read -r installed_state orca_version <<<"$(installed_package)"
   if [[ "$installed_state" != installed || ! -x "$orca_ide" ]]; then
-    if server_up; then
+    if [[ "$pairing" -eq 0 ]] && server_up; then
       log_info "the Orca update failed; the running server keeps serving"
       return
     fi
@@ -440,7 +451,7 @@ start_server() {
   fi
 
   if serving_current; then
-    prune_cache
+    [[ "$update_failed" -eq 1 ]] || prune_cache
     log_info "already ready on remote port $ORCA_PORT"
     return
   fi
