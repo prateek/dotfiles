@@ -6,8 +6,9 @@ set -euo pipefail
 # 10-minute timeout that kills the whole process group. So the first apply,
 # which installs Homebrew and the bundle and outlasts that timeout, detaches
 # into its own session and writes a completion marker when it succeeds. Later
-# boots only start or stop headless Orca, as DEVBOX_ORCA_HEADLESS_ENABLED says,
-# also detached: a stop/start discards /usr, so start reinstalls the package.
+# boots only start headless Orca, also detached: a stop/start discards /usr,
+# so start reinstalls the package. DEVBOX_ORCA_HEADLESS_ENABLED=false stops it
+# instead; the devbox platform sets no such variable, so unset means start.
 # Updates are manual (`chezmoi update`). See docs/plans/linux-devbox-plan.md.
 
 dotfiles_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -28,11 +29,13 @@ die() {
 }
 
 reconcile_orca() {
-  if [[ "${DEVBOX_ORCA_HEADLESS_ENABLED:-false}" == "true" ]]; then
+  if [[ "${DEVBOX_ORCA_HEADLESS_ENABLED:-}" == "false" ]]; then
+    if [[ -x "$reconciler" ]]; then
+      "$reconciler" stop
+    fi
+  else
     [[ -x "$reconciler" ]] || die "$reconciler is missing; the first apply should have installed it"
     "$reconciler" start
-  elif [[ -x "$reconciler" ]]; then
-    "$reconciler" stop
   fi
 }
 
