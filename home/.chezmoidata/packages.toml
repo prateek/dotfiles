@@ -306,7 +306,7 @@ brews = [
   { name = "goaccess" },
 
   # Documents, media, image processing, and OCR.
-  { name = "heartleo/tap/zlib" },
+  { name = "heartleo/tap/zlib-cli" },
   { name = "asciinema" },
   { name = "fontforge" },
   { name = "graphicsmagick" },

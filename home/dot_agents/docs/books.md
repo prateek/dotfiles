@@ -1,8 +1,9 @@
 # Book retrieval
 
 Use `zlib` for Z-Library book search and retrieval. Dotfiles installs
-`heartleo/tap/zlib` with the developer-tools package group. Keep the formula
-tap-qualified: Homebrew core's `zlib` is a different package.
+`heartleo/tap/zlib-cli` with the developer-tools package group; the command is
+still `zlib`. Keep the formula tap-qualified: Homebrew core's `zlib` is a
+different package.
 
 ## Authentication
 
