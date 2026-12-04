@@ -5,7 +5,8 @@ setup() {
   setup_fixture
   unset TEST_INSTALLER_STATUS TEST_CURL_STATUS
   template=home/.chezmoiscripts/run_after_07-cursor-agent.sh.tmpl
-  render_template "$template" work '{"machines_local":{"run_install_scripts":true}}' > "$FIXTURE/install.sh"
+  render_template "$template" work \
+    '{"machines_local":{"run_install_scripts":true,"agent_clis":["claude","cursor-agent"]}}' > "$FIXTURE/install.sh"
 
   cat > "$FIXTURE/fake-install.sh" <<'STUB'
 #!/bin/sh
@@ -84,11 +85,10 @@ STUB
 }
 
 @test "Cursor CLI installation is limited to machines that list cursor-agent in agent_clis" {
-  local machine data
+  local machine
   for machine in personal ci work; do
-    data='{"machines_local":{"run_install_scripts":true}}'
-    [ "$machine" != work ] || data='{"machines_local":{"run_install_scripts":true,"agent_clis":["claude"]}}'
-    PATH="$render_path" render_template "$template" "$machine" "$data" > "$FIXTURE/excluded.sh"
+    PATH="$render_path" render_template "$template" "$machine" \
+      '{"machines_local":{"run_install_scripts":true}}' > "$FIXTURE/excluded.sh"
     run_bash 0 "$FIXTURE/excluded.sh"
     assert_success
     assert_output ''
