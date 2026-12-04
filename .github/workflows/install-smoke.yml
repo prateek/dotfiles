@@ -49,8 +49,14 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
 
+      # The runner image pins Homebrew's formula metadata to its build date and
+      # never auto-updates, so a plain install pours a mise that can be weeks
+      # old. Homebrew's mise before 2026.12.2 cannot reach Sigstore's TUF
+      # repository (TLS 1.3 only), which fails attestation checks on uv and prek.
       - name: Install test prerequisites
-        run: brew install chezmoi bash mise ripgrep jq
+        run: |
+          brew update
+          brew install chezmoi bash mise ripgrep jq
 
       - name: Install pinned test tools
         run: |
