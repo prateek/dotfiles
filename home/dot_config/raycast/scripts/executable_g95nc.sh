@@ -183,6 +183,9 @@ matches() {
   actual="$(bd get "--UUID=$selector" "--$feature")" || return 1
   # Connected reports both virtual-screen and display facets on BetterDisplay 5.
   if [ "$feature" = connected ]; then actual="${actual//,on/}"; fi
+  # BetterDisplay 5.3 reports booleans such as main as on/off; 5.1 used true/false.
+  case "$actual" in true) actual=on ;; false) actual=off ;; esac
+  case "$expected" in true) expected=on ;; false) expected=off ;; esac
   if [ "$feature" = refreshRate ]; then
     run python3 -c '
 import re,sys
@@ -314,11 +317,14 @@ sys.exit(0 if preferences else 1)
 ' "$WORK_DIR/preferences.plist"
 }
 restore_factory_edid() {
-  local uuid="$1" required="$2" factory current
-  if ! factory="$(bd get "--UUID=$uuid" --i2cEDID)" || [ -z "$factory" ]; then
-    [ "$required" = 0 ]; return $?
+  local uuid="$1" factory current
+  # Built-in panels expose no OS EDID and HDMI may block DDC reads; skip what cannot be compared.
+  factory="$(bd get "--UUID=$uuid" --i2cEDID)" || factory=''
+  current="$(bd get "--UUID=$uuid" --osEDID)" || current=''
+  if [ -z "$factory" ] || [ -z "$current" ]; then
+    say "EDID comparison unavailable for $uuid; skipped factory EDID restore."
+    return 0
   fi
-  current="$(bd get "--UUID=$uuid" --osEDID)" || return 1
   [ "$current" = "$factory" ] && return 0
   bd perform "--UUID=$uuid" --applyFactoryEDID >/dev/null || return 1
   wait_for matches "$uuid" osEDID "$factory"
@@ -339,7 +345,7 @@ for d in devices:
 ' "$MATCH")" || return 1
   while IFS='|' read -r uuid odyssey; do
     [ -n "$uuid" ] || continue
-    restore_factory_edid "$uuid" "$odyssey" || { fail 'factory EDID did not verify'; return 1; }
+    restore_factory_edid "$uuid" || { fail 'factory EDID did not verify'; return 1; }
     bd set "--UUID=$uuid" --protectAll=off --mirror=off >/dev/null || return 1
     if [ "$odyssey" = 1 ]; then
       wait_for select_mode "$uuid" 3840x1080 || {

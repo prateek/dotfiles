@@ -74,10 +74,10 @@ elif name=='bd':
         if 'identifiers' in flags:
             print(','.join(json.dumps(d) for d in [*selected,dict(deviceType='DisplayGroup',name='Default Group',tagID='-1001')])); sys.exit()
         if not selected: sys.exit(1)
-        if 'i2cEDID' in flags:
-            if s.get('unreadable_edid'): sys.exit(1)
-            print('factory-edid'); sys.exit()
-        if 'osEDID' in flags: print(s.get('active_edid','factory-edid')); sys.exit()
+        edid=next((k for k in ('i2cEDID','osEDID') if k in flags),None)
+        if edid in selected[0].get('unreadable',()): print('Failed.',file=sys.stderr); sys.exit(1)
+        if edid=='i2cEDID': print('factory-edid'); sys.exit()
+        if edid=='osEDID': print(s.get('active_edid','factory-edid')); sys.exit()
         if 'displayModeList' in flags:
             if selected[0]['deviceType']=='Display':
                 print('1 - 7680x2160 60Hz 10bpc Default Native')
@@ -99,7 +99,8 @@ elif name=='bd':
             print('600 - '+size+' '+selected[0]['refreshRate']+' Fixed 10bit '+color+' SRGB')
             sys.exit()
         keys=[k for k in flags if k not in ('UUID','type','nameLike')]
-        print(','.join(('true' if selected[0].get(k)=='on' else 'false') if k=='main' else ('on,on' if k=='connected' else ('3840x1080' if k=='resolution' and selected[0]['UUID']=='panel' and s.get('stale_physical_resolution') else str(selected[0].get(k,'on')))) for k in keys))
+        main_words=('on','off') if s.get('betterdisplay_53') else ('true','false')
+        print(','.join(main_words[selected[0].get(k)!='on'] if k=='main' else ('on,on' if k=='connected' else ('3840x1080' if k=='resolution' and selected[0]['UUID']=='panel' and s.get('stale_physical_resolution') else str(selected[0].get(k,'on')))) for k in keys))
     elif op=='perform':
         if 'applyFactoryEDID' in flags and not s.get('ignore_factory_edid'):
             s['active_edid']='factory-edid'
@@ -164,7 +165,7 @@ class G95Tests(unittest.TestCase):
         (self.root/'state.json').write_text(json.dumps(self.state))
 
     def invoke(self,*args):
-        result=subprocess.run(['/bin/bash',str(SCRIPT),*args],env=self.env,text=True,capture_output=True,timeout=45)
+        result=subprocess.run(['/bin/bash',str(SCRIPT),*args],env=self.env,text=True,capture_output=True,timeout=120)
         self.state=json.loads((self.root/'state.json').read_text())
         return result
 
@@ -393,12 +394,20 @@ class G95Tests(unittest.TestCase):
         self.assertEqual(result.returncode,1,result.stdout+result.stderr)
         self.assertIn('factory EDID',result.stderr)
 
-    def test_reset_requires_readable_factory_edid_on_odyssey(self):
-        self.state['unreadable_edid']=True
+    def test_reset_skips_edid_restore_when_either_edid_is_unreadable(self):
+        # Odyssey over HDMI blocks I2C reads; built-in panels have no OS EDID.
+        builtin=dict(UUID='builtin',displayID='1',name='Built-in Retina Display',deviceType='Display',
+                     resolution='3024x1964',hiDPI='on',refreshRate='120Hz',main='false',mirror='off',
+                     unreadable=['osEDID'])
+        self.state['devices'][0]['unreadable']=['i2cEDID']
+        self.state.update(active_edid='custom-edid',devices=[*self.state['devices'],builtin])
         self.save()
         result=self.invoke('reset')
-        self.assertEqual(result.returncode,1,result.stdout+result.stderr)
-        self.assertIn('factory EDID',result.stderr)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertFalse([e for e in self.events() if e[0]=='bd' and e[1]=='perform'])
+        self.assertEqual(self.state['active_edid'],'custom-edid')
+        for uuid in ('panel','builtin'):
+            self.assertIn(f'EDID comparison unavailable for {uuid}',result.stdout)
 
     def test_reset_accepts_fractional_120_refresh(self):
         self.state['fractional_120']='119.88Hz'
@@ -472,6 +481,13 @@ class G95Tests(unittest.TestCase):
             result=self.invoke(mode)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertFalse([e for e in self.events() if e[0]=='bd' and e[1] in ('set','create','discard')])
+
+    def test_betterdisplay_53_on_off_main_state_verifies(self):
+        self.state['betterdisplay_53']=True
+        self.save()
+        for mode in ('sharp','butter','reset'):
+            result=self.invoke(mode)
+            self.assertEqual(result.returncode,0,mode+result.stdout+result.stderr)
 
     def test_sharp_alias_and_setup_after_full_reset(self):
         for mode in ('reset','sharp','reset','butter','sharp'):

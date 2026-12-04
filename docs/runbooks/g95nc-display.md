@@ -3,7 +3,7 @@ status: current
 doc_type: runbook
 summary: "Verified native-output Sharp/Butter setup, app-wide BetterDisplay reset, private backups, logs, and recovery."
 created: 2026-10-03
-updated: 2026-10-11
+updated: 2026-12-04
 related:
   - ../retired.md
 
@@ -19,7 +19,7 @@ modes:
 | --- | --- |
 | `g95nc sharp` (also `g95nc set`) | 4864x1368 HiDPI desktop, mirrored onto a native 7680x2160 SDR RGB/4:4:4 output at approximately 60 Hz. |
 | `g95nc butter` | 4608x1296 HiDPI desktop, mirrored onto the same native output at approximately 120 Hz. |
-| `g95nc reset` | Remove **all** BetterDisplay preferences and virtual screens, restart the app, restore factory EDID where readable, and select 3840x1080 HiDPI at 120 Hz on the Odyssey (advertised defaults on other displays). |
+| `g95nc reset` | Remove **all** BetterDisplay preferences and virtual screens, restart the app, restore factory EDID where it can be compared, and select 3840x1080 HiDPI at 120 Hz on the Odyssey (advertised defaults on other displays). |
 | `g95nc check` | Read current display state without changing it. |
 
 `g95nc sharp 4096x1152` overrides the Sharp desktop size; width snaps to the
@@ -36,9 +36,12 @@ virtual-screen refresh settings, and every virtual screen, regardless of name
 or identity. Reset works when the G95NC is disconnected or BetterDisplay was
 not running; it does not require the old CLI configuration to be responsive.
 
-After restart, the command verifies that no virtual screens remain. Where hardware
-EDID is readable, it compares the OS EDID, restores the factory EDID if different,
-and verifies the result. Factory EDID must be readable for the Odyssey.
+After restart, the command verifies that no virtual screens remain. For each
+display where BetterDisplay can read both the hardware (I2C) EDID and the OS EDID,
+it compares them, restores the factory EDID if they differ, and verifies the
+result. If either read fails, it reports that and skips the restore for that display,
+the Odyssey included. Built-in panels expose no OS EDID, and the Odyssey's HDMI
+connection blocks I2C reads, so on this hardware the restore usually does not run.
 It selects **3840x1080 HiDPI at approximately 120 Hz** on the Odyssey, sets it as
 main, and verifies resolution, HiDPI, refresh and mirroring off. An unavailable
 mode is an explicit failure after preference cleanup. Other online physical
@@ -102,8 +105,9 @@ timing; smooth motion and unique delivered frames still require a human test.
 
 Automatic unplug association remains a BetterDisplay GUI setting, not part of
 this command's presets. Internal preferences were originally verified on 5.0.6;
-5.1.1 supplies the current mode-list and connection-mode syntax. App upgrades
-still require runtime verification.
+5.1.1 supplies the current mode-list and connection-mode syntax. 5.3 reports
+`main` as `on`/`off` where 5.1 reported `true`/`false`; the command accepts both.
+Sharp was verified on 5.3.3. App upgrades still require runtime verification.
 
 ## Logs and Diagnostics
 
