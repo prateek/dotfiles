@@ -122,8 +122,10 @@ and credential settings win.
   `runningTimeout: 0s`) and nothing else restarts them. It also refreshes a
   droidcli that refuses to run because a newer build is blessed, through the
   `download-droidcli` make target of the checkout that holds it, at most once
-  an hour and within ten minutes. That target also sets the checkout's global
-  `core.hooksPath`, the same value each time. droidcli itself writes the
+  an hour and within ten minutes. That target also runs `git config --global
+  core.hooksPath`; the refresh points `GIT_CONFIG_GLOBAL` at a scratch file so
+  the managed `~/.gitconfig` stays clean, since the host-local git config sets
+  the same path. droidcli itself writes the
   employer's Claude Code telemetry settings into `~/.claude/settings.json`
   when they differ; that reporting is employer-set and cannot be disabled
   from the dotfiles. The ssh process is its

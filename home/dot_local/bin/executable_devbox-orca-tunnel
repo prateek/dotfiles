@@ -163,8 +163,10 @@ kill_tree() {
 # droidcli refuses every command once a newer build is blessed, ssh's
 # ProxyCommand included, so run downloads the blessed build through the
 # checkout's own make target, at most once an hour and within
-# $refresh_timeout seconds. That target also reapplies the checkout's global
-# git hooks (the same core.hooksPath each time).
+# $refresh_timeout seconds. That target also runs `git config --global
+# core.hooksPath`, which would append to the chezmoi-managed ~/.gitconfig;
+# GIT_CONFIG_GLOBAL sends that write to a scratch file, since the host-local
+# git config already sets the same hooks path.
 refresh_droidcli() {
   local checkout stamp="$state_dir/droidcli-refresh.stamp" output pid waited=0 rc=0
   if ! checkout="$(droidcli_checkout)"; then
@@ -194,7 +196,8 @@ refresh_droidcli() {
   fi
   say "      workstation: droidcli is older than the blessed release; refreshing it"
   output="$(mktemp)"
-  make -C "$checkout" download-droidcli </dev/null >"$output" 2>&1 &
+  GIT_CONFIG_GLOBAL="$state_dir/droidcli-refresh.gitconfig" \
+    make -C "$checkout" download-droidcli </dev/null >"$output" 2>&1 &
   pid=$!
   while kill -0 "$pid" 2>/dev/null && ((waited < refresh_timeout)); do
     sleep 1

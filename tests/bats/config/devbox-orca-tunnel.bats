@@ -227,3 +227,16 @@ fi
   run grep -c '^make ' "$TUNNEL_LOG"
   assert_output 0
 }
+
+@test "A droidcli refresh leaves the managed global git config alone" {
+  stub_stale_droidcli
+  # The work checkout's make target also runs `git config --global`.
+  stub make 'git config --global core.hooksPath "$HOME/.config/git/hooks"
+: >"$FIXTURE/fresh"'
+  unset GIT_CONFIG_GLOBAL
+  printf '[user]\n\tname = Me\n' >"$HOME/.gitconfig"
+  run_bash 1 "$script" run
+  assert_line --partial 'forwarding 127.0.0.1:16768 -> me-devbox-1:6768'
+  run cat "$HOME/.gitconfig"
+  assert_output $'[user]\n\tname = Me'
+}
