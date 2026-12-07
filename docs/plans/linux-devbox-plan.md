@@ -4,7 +4,7 @@ doc_type: plan
 summary: "Runs the dotfiles and headless Orca on the work-provisioned Linux devbox, defining ownership between the devbox bootstrap, agent sync, image, and chezmoi"
 owner: Prateek
 created: 2026-09-24
-updated: 2026-12-04
+updated: 2026-12-07
 related:
   - ../adr/0040-devbox-machine-type.md
   - ../adr/0043-devbox-os-gating.md
@@ -119,7 +119,14 @@ and credential settings win.
   `devbox-orca-tunnel status` prints the same checks read-only. `run` starts a
   stopped box, because Cloud Workstations stops always-on boxes fleet-wide
   roughly weekly (five times between 2026-09-06 and 2026-10-02, despite
-  `runningTimeout: 0s`) and nothing else restarts them. The ssh process is its
+  `runningTimeout: 0s`) and nothing else restarts them. It also refreshes a
+  droidcli that refuses to run because a newer build is blessed, through the
+  `download-droidcli` make target of the checkout that holds it, at most once
+  an hour and within ten minutes. That target also sets the checkout's global
+  `core.hooksPath`, the same value each time. droidcli itself writes the
+  employer's Claude Code telemetry settings into `~/.claude/settings.json`
+  when they differ; that reporting is employer-set and cannot be disabled
+  from the dotfiles. The ssh process is its
   own connection, not a ControlMaster client, and the Raycast Launchd Monitor
   watches the label in the menu bar, but a retrying job still reads as
   running, so `status` is the authority. Add that label to the extension's

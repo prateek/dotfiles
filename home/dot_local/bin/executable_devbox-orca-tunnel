@@ -8,10 +8,11 @@ set -euo pipefail
 #
 # Both `run` and `status` walk the same ordered preconditions and print one
 # ok/FAIL line per check, with the fix under the first failure, so the log or
-# the status output names the broken link directly. `run` acts on one of
-# them: it starts a stopped box. Cloud Workstations stops always-on boxes
+# the status output names the broken link directly. `run` acts on two of
+# them. It starts a stopped box: Cloud Workstations stops always-on boxes
 # fleet-wide every week or so, and nothing else brings them back. To keep a
-# box stopped on purpose, boot this job out first.
+# box stopped on purpose, boot this job out first. It also refreshes a
+# droidcli too old to run, through the work checkout that holds it.
 #
 # The forward rides the ssh Host entry that `droidcli devbox ssh-config`
 # writes. Its droidcli ProxyCommand tunnels through `gcloud workstations
@@ -28,6 +29,10 @@ set -euo pipefail
 readonly label=com.prateek.devbox-orca-tunnel
 readonly local_port=16768
 readonly remote_port=6768
+# The launchd plist and the apply hook name this directory too.
+readonly state_dir="$HOME/.local/state/dotfiles/devbox-orca-tunnel"
+readonly stale_droidcli="older than the blessed remote version"
+readonly refresh_timeout="${DEVBOX_ORCA_TUNNEL_REFRESH_TIMEOUT:-600}"
 
 # Preflight outcomes. A human-needed failure exits run cleanly, which tells
 # launchd (KeepAlive SuccessfulExit=false) to stop retrying until `restart`.
@@ -137,12 +142,101 @@ check_gcloud() {
   pass gcloud "login and application-default credentials valid"
 }
 
+# Prints the checkout whose bin/ holds $droidcli, when it can download a new
+# build; fails otherwise.
+droidcli_checkout() {
+  local checkout="${droidcli%/bin/droidcli}"
+  [[ "$checkout" != "$droidcli" ]] &&
+    grep -q '^download-droidcli:' "$checkout/Makefile" 2>/dev/null &&
+    printf '%s\n' "$checkout"
+}
+
+# Stops a process and everything it started, deepest first.
+kill_tree() {
+  local child
+  for child in $(pgrep -P "$1" 2>/dev/null); do
+    kill_tree "$child"
+  done
+  kill "$1" 2>/dev/null || true
+}
+
+# droidcli refuses every command once a newer build is blessed, ssh's
+# ProxyCommand included, so run downloads the blessed build through the
+# checkout's own make target, at most once an hour and within
+# $refresh_timeout seconds. That target also reapplies the checkout's global
+# git hooks (the same core.hooksPath each time).
+refresh_droidcli() {
+  local checkout stamp="$state_dir/droidcli-refresh.stamp" output pid waited=0 rc=0
+  if ! checkout="$(droidcli_checkout)"; then
+    fail workstation "droidcli is older than the blessed release" \
+      "update $droidcli, then: ${0##*/} restart"
+    return "$needs_human"
+  fi
+  if [[ "$mode" != run ]]; then
+    if [[ -n "$(find "$stamp" -mmin -60 2>/dev/null)" ]]; then
+      fail workstation "droidcli is older than the blessed release" \
+        "make -C $checkout download-droidcli (the running job tried within the last hour; run it by hand)"
+    else
+      fail workstation "droidcli is older than the blessed release" \
+        "make -C $checkout download-droidcli (the running job does this itself)"
+    fi
+    return "$transient"
+  fi
+  if [[ -n "$(find "$stamp" -mmin -60 2>/dev/null)" ]]; then
+    fail workstation "droidcli is older than the blessed release, and a refresh was attempted less than an hour ago" \
+      "make -C $checkout download-droidcli"
+    return "$transient"
+  fi
+  if ! { mkdir -p "$state_dir" && : >"$stamp"; } 2>/dev/null; then
+    fail workstation "cannot record a droidcli refresh in $stamp" \
+      "make -C $checkout download-droidcli, and make $state_dir writable"
+    return "$transient"
+  fi
+  say "      workstation: droidcli is older than the blessed release; refreshing it"
+  output="$(mktemp)"
+  make -C "$checkout" download-droidcli </dev/null >"$output" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && ((waited < refresh_timeout)); do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill_tree "$pid"
+    wait "$pid" 2>/dev/null || true
+    rm -f "$output"
+    fail workstation "droidcli refresh timed out after ${refresh_timeout}s" \
+      "make -C $checkout download-droidcli"
+    return "$transient"
+  fi
+  wait "$pid" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    # make's own "make: *** [...] Error N" summary names no cause.
+    fail workstation "droidcli refresh failed: $(grep -vE '^[[:space:]]*$|^make(\[[0-9]+\])?: \*\*\*' "$output" | tail -n 1)" \
+      "make -C $checkout download-droidcli"
+    rm -f "$output"
+    return "$transient"
+  fi
+  rm -f "$output"
+}
+
+# $1 is set on the recheck after a droidcli refresh.
 check_workstation() {
-  local json err state errfile
+  local refreshed="${1:-}" json err state errfile stale=""
   errfile="$(mktemp)"
   if ! json="$("$droidcli" devbox list --json 2>"$errfile")"; then
     err="$(grep -v '^[[:space:]]*$' "$errfile" | tail -n 1)"
+    grep -qF "$stale_droidcli" "$errfile" && stale=1
     rm -f "$errfile"
+    if [[ -n "$stale" && -n "$refreshed" ]]; then
+      fail workstation "droidcli is still older than the blessed release after a refresh" \
+        "make -C $(droidcli_checkout) download-droidcli by hand to see why"
+      return "$transient"
+    fi
+    if [[ -n "$stale" ]]; then
+      refresh_droidcli || return
+      check_workstation refreshed
+      return
+    fi
     fail workstation "droidcli devbox list failed: $err" \
       "run droidcli devbox list by hand to see the full error"
     return "$transient"
@@ -258,7 +352,7 @@ status() {
       "fix the first FAIL above; if every check passed, the job is between attempts, so read the log"
     rc=1
   fi
-  echo "log:  $HOME/.local/state/dotfiles/devbox-orca-tunnel/tunnel.log"
+  echo "log:  $state_dir/tunnel.log"
   exit "$rc"
 }
 
