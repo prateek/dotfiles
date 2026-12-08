@@ -36,8 +36,9 @@ collide.
 
 ## Resolve the target
 
-Invoke the `orca-cli` skill and load its full guide. Take every Orca command and
-flag from that guide or from `--help`. The guide's Full Handoffs section governs
+Invoke the `orca-cli` skill and read its base guide, which covers handoffs
+without its bundled references. Take every Orca command and flag from that guide
+or from `--help`. The guide's Full Handoffs section governs
 launch and delivery. This skill decides only what it leaves open.
 
 Classify the target as exactly one of the following:
@@ -46,22 +47,16 @@ Classify the target as exactly one of the following:
   Orca-managed worktree. If the current directory is not one, stop and say so.
 - **local**: a new worktree on this machine. `--stack` sets the current worktree
   as parent and the current branch as base.
-- **remote**: a new worktree on another host. Find `--host` in `host list`,
-  which reports two kinds. A paired Orca server resolves to
-  `runtime:<environment id>` (the id from `orca environment list`, never the
-  name). An SSH target resolves to `ssh:<id>`. Pass that host id as `--host` to
-  the commands whose `--help` lists it (`project setups`, `worktree create`). For
-  commands without `--host`, route a paired server with the `--environment`
-  selector `host list` reports. The project needs a `ready` setup on the host.
-  If it has none, stop with that blocker, before pushing anything, and name the setup
-  commands `project --help` offers.
+- **remote**: a new worktree on another host. Resolve its host id and project
+  with [remote transport](references/remote-transport.md#resolve-the-host).
 
 A remote `--stack` has no parent lineage, because the parent lives on another
 host. Its base is `origin/<branch>`, which the transport step pushes after its
 secret scan.
 
-The step is complete when the target class, host id, repo or project selector,
-lineage, and base are all resolved, or a blocker is reported.
+The step is complete when the target class is resolved, with lineage and base
+for a new worktree and the host id and project id for remote, or a blocker is
+reported.
 
 ## Write the brief
 
@@ -98,8 +93,7 @@ shares the work more widely.
    secret scan.
 4. **Ask the user**: when every route has failed and there are files to move.
 
-If the receiver needs nothing but the brief, send its text in the prompt and
-skip the transport. For routes 2 through 4, follow
+For routes 2 through 4, follow
 [remote transport](references/remote-transport.md). Finish this step only after
 the chosen route has delivered the brief or made a pinned transport commit
 fetchable. If the route needs the user's choice, stop and resume after the
@@ -126,8 +120,9 @@ Start the receiver and deliver the prompt in one command, with `--agent`,
 `--surface`, and `--prompt`:
 
 - **here**: `agent launch` in the current worktree.
-- **local** and **remote**: `worktree create --agent` with `--name`, plus the
-  resolved host, lineage, and base.
+- **local**: `worktree create --agent` with `--name`, plus the resolved lineage
+  and base.
+- **remote**: the same, plus `--project` and `--host` with the resolved ids.
 
 `agent launch` returns the launch result as `result`, and `worktree create` as
 `result.launch`. Its `outcome.kind` is `structured` for a chat.

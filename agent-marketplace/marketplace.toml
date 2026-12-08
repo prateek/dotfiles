@@ -188,7 +188,7 @@ display_name = "Review"
 hooks = true
 
 [plugins.utils-agent]
-version = "1.25.3"
+version = "1.25.4"
 display_name = "Agent Utilities"
 
 [[plugins.utils-agent.skills]]

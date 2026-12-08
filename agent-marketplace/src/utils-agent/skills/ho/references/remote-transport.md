@@ -1,7 +1,8 @@
 # Remote transport
 
 A remote receiver sees none of this machine's paths, and Orca's CLI carries only
-text. This file covers remote transport in [SKILL.md](../SKILL.md). `<dir>` is
+text. This file covers the remote target in [SKILL.md](../SKILL.md): resolving
+its host, then moving the brief and its files there. `<dir>` is
 the resolved brief directory, `<state>` is
 `${XDG_STATE_HOME:-$HOME/.local/state}`, and `<source-head>` is the source HEAD
 recorded in the brief. `<base>` is the remote worktree's base: the repo default
@@ -12,6 +13,28 @@ staging checkout. Copy repo-relative source files from that same root. Copy
 explicit `--attach` files from their named paths after inspection, including
 untracked attachments inside the original repo. A receiver step says when to
 switch to the receiving repo.
+
+## Resolve the host
+
+`orca host list --json` lists three kinds of host: this machine, SSH targets,
+and paired Orca servers. Match `--host` to an SSH target or a paired server by
+name or id, then take its row here:
+
+| Kind | Host id | Lists the project's setups |
+| --- | --- | --- |
+| SSH target | `ssh:<id>` | `project setups --environment local` |
+| Paired server | `runtime:<environment id>`, the id from `orca environment list`, never the name | `project setups --environment <environment id>` |
+
+The project needs a setup on that host whose `setupState` is `ready`. An SSH
+target's setup carries the host id as `hostId`; a paired server reports its own
+setups with `hostId` `local`. If there is none, stop with that blocker before
+pushing anything, and name the setup commands `project --help` offers.
+
+Record the setup's `projectId`. `worktree create` accepts `--host` only beside
+`--project`, so launch with `--project <projectId> --host <host id>` and leave
+`--repo` out. On a paired server, the Retry commands route differently:
+`agent launch` takes `--environment <environment id>`, and `orchestration send`
+takes `--on <server>`.
 
 ## Collect the bundle
 
@@ -25,8 +48,8 @@ not make an incomplete patch or archive by silently omitting it. Redact
 sensitive text in the brief and copied files.
 
 Confirm that every dirty or untracked path belongs to the handoff. If
-unrelated work remains, stop remote transfer or use a clean staging checkout
-as `hop` describes.
+unrelated work remains and the caller supplied no clean staging checkout, stop
+remote transfer and report those paths.
 
 Then build the bundle in `<dir>`:
 
@@ -134,6 +157,7 @@ protection, hooks, no write access), or the receiver cannot fetch.
 
 Every route above has failed and the receiver needs files, so ask the user how to
 move them. Show each route's failure evidence. Offer only the routes that apply,
-such as another SSH destination or remote the user names, or sending the brief
-alone with a note of what it lacks. Stop until the user chooses a route, then
-execute and verify it before launching the receiver.
+such as another SSH destination or remote the user names, or sending the
+brief's text as the launch prompt with a note of the files it lacks. Stop until
+the user chooses a route, then execute and verify it before launching the
+receiver.
