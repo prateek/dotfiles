@@ -1,7 +1,7 @@
 ---
 name: ho
-description: Hand off the current work to a fresh agent in an Orca worktree or an adjacent terminal. Use when Prateek asks to hand off, or a skill's step says to run /ho.
-argument-hint: "[--here | --host <name>] [--agent <id>] [--base <ref> | --stack] [--name <slug>] [--attach <path>]... [--] [<subject>] [; <instructions>]"
+description: Hand off the current work to a fresh agent through Orca. Use when Prateek asks to hand off, or a skill's step says to run /ho.
+argument-hint: "[--here | --host <name>] [--agent <id>] [--surface chat|terminal] [--base <ref> | --stack] [--name <slug>] [--attach <path>]... [--] [<subject>] [; <instructions>]"
 ---
 
 # Hand off to Orca
@@ -16,9 +16,10 @@ session neither supervises nor waits.
 | --- | --- | --- |
 | `<subject>` | inferred from the conversation | What the next agent works on. |
 | `; <instructions>` | none | Everything after the first `;`, passed verbatim to the receiver. |
-| `--here` | off | Adjacent terminal in the current worktree. No new checkout. |
+| `--here` | off | New agent tab in the current worktree. No new checkout. |
 | `--host <name>` | this machine | Orca host by name or id, from `orca host list --json`. |
 | `--agent <id>` | `claude` | Orca agent id (`claude`, `codex`, `pi`, ...). |
+| `--surface chat\|terminal` | this session's surface | Open the receiver as a chat or a terminal. |
 | `--base <ref>` | repo default base | Git base for the new worktree. |
 | `--stack` | off | Branch from the current branch. |
 | `--name <slug>` | slug of the subject | Worktree name. |
@@ -41,7 +42,7 @@ launch and delivery. This skill decides only what it leaves open.
 
 Classify the target as exactly one of the following:
 
-- **here**: `--here`. The receiver runs as a new terminal in the current
+- **here**: `--here`. The receiver opens in a new tab in the current
   Orca-managed worktree. If the current directory is not one, stop and say so.
 - **local**: a new worktree on this machine. `--stack` sets the current worktree
   as parent and the current branch as base.
@@ -50,11 +51,9 @@ Classify the target as exactly one of the following:
   `runtime:<environment id>` (the id from `orca environment list`, never the
   name). An SSH target resolves to `ssh:<id>`. Pass that host id as `--host` to
   the commands whose `--help` lists it (`project setups`, `worktree create`). For
-  commands without `--host`, such as `terminal wait` and `terminal send`, route
-  a paired server with the `--environment` selector `host list` reports. An SSH
-  target's terminals belong to this machine's runtime and need no routing flag;
-  that path is untested. The project needs a `ready` setup on the host. If it has
-  none, stop with that blocker, before pushing anything, and name the setup
+  commands without `--host`, route a paired server with the `--environment`
+  selector `host list` reports. The project needs a `ready` setup on the host.
+  If it has none, stop with that blocker, before pushing anything, and name the setup
   commands `project --help` offers.
 
 A remote `--stack` has no parent lineage, because the parent lives on another
@@ -106,24 +105,45 @@ the chosen route has delivered the brief or made a pinned transport commit
 fetchable. If the route needs the user's choice, stop and resume after the
 choice and delivery. Launch only when the brief is ready for the receiver.
 
+## Resolve the surface
+
+Use `--surface` when given. Otherwise inherit this session's surface: it is
+`chat` when `ORCA_AGENT_SESSION_ID` is set and `orca agent show
+orca_session_id:$ORCA_AGENT_SESSION_ID --environment local --json` reports
+`result.kind` as `chat`, and `terminal` in every other case. Terminal agents and
+sessions outside Orca have no `ORCA_AGENT_SESSION_ID`.
+
+Pass the resolved surface as `--surface` on every launch. `/ho` counts as the
+user asking for that surface, so the user's Chat | CLI setting for the receiving
+agent cannot override it.
+
 ## Launch
 
 Keep the prompt short. Point it at the brief's absolute path on the receiving
-machine, or give the transport branch's bootstrap line. Then:
+machine, or give the transport branch's bootstrap line.
 
-1. Start the agent without a prompt. For **here**, create a terminal in the
-   active worktree running `--agent`. For **local** and **remote**, use
-   agent-first worktree creation with `--name` and `--agent`, plus the resolved
-   host, lineage, and base.
-2. Take the agent handle the guide names, and wait for `tui-idle`.
-3. Send the prompt to that handle once. Never resend on silence; a receipt
-   warning that no turn start was observed still counts as delivered.
+Start the receiver and deliver the prompt in one command, with `--agent`,
+`--surface`, and `--prompt`:
 
-The handoff is complete when the send receipt reports `accepted: true`. Then
-report the following and stop:
+- **here**: `agent launch` in the current worktree.
+- **local** and **remote**: `worktree create --agent` with `--name`, plus the
+  resolved host, lineage, and base.
+
+`agent launch` returns the launch result as `result`, and `worktree create` as
+`result.launch`. Its `outcome.kind` is `structured` for a chat.
+
+When an inherited `--surface chat` fails with `agent_launch_surface_unavailable`,
+Orca has started nothing: launch again with `--surface terminal`. The same error
+for an explicit `--surface chat` is a blocker to report.
+
+The prompt is delivered when `prompt.outcome` is `journaled` or
+`handed-to-terminal`. The handoff is complete when the prompt is delivered and
+you have reported the following; then stop:
 
 - The worktree id (or, for here, the current worktree).
-- The agent terminal handle.
+- The surface that started, with `receipt.detail` when it differs from the
+  resolved one, and the agent handle. For a chat, also
+  `orca_session_id:<outcome.sessionId>`.
 - The transport route, the brief path, and for the transport branch, its pinned
   commit.
 - Whether the brief carries unpushed or uncommitted work, and how.
@@ -134,18 +154,21 @@ report the following and stop:
 ## Retry
 
 Record each confirmed stage as it happens: the id, the pushed commit, the
-worktree id, the agent handle, and the send request id. A retry resumes after
-the last confirmed stage with the same id, reusing everything already created.
-It never creates a second worktree or agent, and never replaces a pushed
-transport commit. For an ambiguous send, follow the guide's `--retry-request`
-procedure. If the receiver never reaches a ready state, report the handoff as
-not started and keep everything for the retry.
+launch `operationId`, the worktree id, and the agent handle. A retry resumes
+after the last confirmed stage with the same id, reusing everything already
+created. It never creates a second worktree or agent, and never replaces a
+pushed transport commit. For a lost launch reply, follow the guide's
+`--retry-launch <operationId>` procedure. If the worktree exists without an
+agent, start one there with `agent launch --worktree <worktree id>`. If the
+agent started but the prompt did not arrive, deliver the prompt once with
+`orchestration send --type handoff` to the agent's handle, or to a chat's
+`orca_session_id:`; its returned message id counts as delivered.
 
 ## Authorization
 
 `/ho` authorizes these actions and nothing more:
 
-- Creating the worktree or terminal.
+- Creating the worktree (except for here) and the receiving agent's tab.
 - Writing `${XDG_STATE_HOME:-$HOME/.local/state}/ho/<id>/`.
 - On remote only: copying the bundle into the receiving host's
   `${XDG_STATE_HOME:-$HOME/.local/state}/ho/<id>/` over SSH, pushing

@@ -1,3 +1,3 @@
 interface:
   display_name: "Hand Off to Orca"
-  short_description: "Hand off current work to a fresh agent in an Orca worktree or terminal"
+  short_description: "Hand off current work to a fresh Orca agent, as a chat or a terminal"

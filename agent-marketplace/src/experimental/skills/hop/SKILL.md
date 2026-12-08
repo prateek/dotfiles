@@ -1,7 +1,7 @@
 ---
 name: hop
 description: Pause current work and hand it to a fresh Orca agent with a durable resume point.
-argument-hint: "[--here | --host <name>] [--agent <id>] [--base <ref> | --stack] [--name <slug>] [--attach <path>]... [--] [<subject>] [; <instructions>]"
+argument-hint: "[--here | --host <name>] [--agent <id>] [--surface chat|terminal] [--base <ref> | --stack] [--name <slug>] [--attach <path>]... [--] [<subject>] [; <instructions>]"
 disable-model-invocation: true
 ---
 
@@ -9,10 +9,10 @@ disable-model-invocation: true
 
 Stop the current work at a safe boundary, record a checkpoint, and hand it to a
 fresh agent through Orca. The receiver resumes the work; this session stops
-after Orca accepts the prompt.
+at `ho`'s Launch completion criterion.
 
-Read [ho](../../../utils-agent/skills/ho/SKILL.md) for argument parsing, target selection, transport,
-launch, and retry. Follow those sections in order. Replace its "Write the brief"
+Read [ho](../../../utils-agent/skills/ho/SKILL.md) for argument parsing, target and surface selection,
+transport, launch, and retry. Follow those sections in order. Replace its "Write the brief"
 and "Authorization" sections with the instructions below. Use its `ho/<id>`
 state directory and transport branch so both skills share one delivery method.
 Read [remote transport](../../../utils-agent/skills/ho/references/remote-transport.md) only for a remote
@@ -72,7 +72,7 @@ what it had to redo, and the outcome.
 
 Use `ho`'s transport and launch steps to deliver this prompt. Include the
 checkpoint commit and any remaining dirty work in the final handoff report.
-The handoff is complete only when Orca's send receipt reports `accepted: true`.
+The handoff is complete at `ho`'s Launch completion criterion.
 
 ## Authorization
 

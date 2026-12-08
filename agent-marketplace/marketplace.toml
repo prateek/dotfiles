@@ -36,7 +36,7 @@ version = "1.2.3"
 display_name = "Design"
 
 [plugins.experimental]
-version = "1.6.2"
+version = "1.6.3"
 display_name = "Experimental"
 
 [[plugins.experimental.skills]]
@@ -188,7 +188,7 @@ display_name = "Review"
 hooks = true
 
 [plugins.utils-agent]
-version = "1.25.2"
+version = "1.25.3"
 display_name = "Agent Utilities"
 
 [[plugins.utils-agent.skills]]
