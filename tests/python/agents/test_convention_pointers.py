@@ -7,7 +7,7 @@ from tests.support.python import ROOT
 class ConventionPointerTests(unittest.TestCase):
     def test_every_convention_has_a_valid_route_from_the_agent_kernel(self):
         docs = ROOT / "home/dot_agents/docs"
-        generated = {"slack.md": ROOT / "home/.chezmoitemplates/agent-slack-base.md"}
+        generated = {"slack.md": ROOT / "home/.chezmoiassets/agent-slack-base.md"}
 
         def source(name):
             return generated.get(name, docs / name)

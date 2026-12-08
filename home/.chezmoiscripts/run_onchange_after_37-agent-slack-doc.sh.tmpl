@@ -1,16 +1,25 @@
 #!/usr/bin/env bash
-# Compose ~/.agents/docs/slack.md = public agent-slack playbook (base, embedded
-# below from .chezmoitemplates/agent-slack-base.md) + the internal map from the
-# work overlay, cloned by .chezmoiexternal on work machines (see
-# .chezmoitemplates/work-overlay.tmpl).
-# run_onchange: the hashes below cover the base template and the target-side
-# overlay fragment (hashed at render via `output`), so the compose reruns when
+# Compose ~/.agents/docs/slack.md = this machine's Slack playbook + the internal
+# map from the work overlay, cloned by .chezmoiexternal where the overlay is on
+# (see .chezmoitemplates/work-overlay.tmpl). The slack_playbook feature picks the
+# playbook at apply: "agent-slack" embeds the public one below, from
+# .chezmoiassets/agent-slack-base.md; "overlay" reads agents/docs/playbooks/slack.md
+# from the overlay (docs/adr/0066-slack-playbook-per-machine.md).
+# run_onchange: the hashes below cover the public playbook and the target-side
+# overlay docs (hashed at render via `output`), so the compose reruns when
 # either input changes. Writes atomically via temp + mv.
 {{- $wo := includeTemplate "work-overlay.tmpl" . | fromJson }}
+{{- $playbook := (includeTemplate "features.tmpl" . | fromJson).slack_playbook }}
+{{- if not (has $playbook (list "agent-slack" "overlay")) }}
+{{-   fail (printf "agent-slack-doc: unknown slack_playbook %q (use \"agent-slack\" or \"overlay\")" $playbook) }}
+{{- end }}
 #
-# base sha256:    {{ includeTemplate "agent-slack-base.md" | sha256sum }}
+# playbook:       {{ $playbook }}
+{{- if eq $playbook "agent-slack" }}
+# base sha256:    {{ include ".chezmoiassets/agent-slack-base.md" | sha256sum }}
+{{- end }}
 {{- if $wo.enabled }}
-# overlay sha256: {{ output "sh" "-c" (printf "cat %s/slack-*.md 2>/dev/null | shasum -a 256 | cut -d' ' -f1 || true" ($wo.docs | squote)) | trim }}
+# overlay sha256: {{ output "sh" "-c" (printf "cat %s/slack-*.md %s/playbooks/slack.md 2>/dev/null | shasum -a 256 | cut -d' ' -f1 || true" ($wo.docs | squote) ($wo.docs | squote)) | trim }}
 {{- end }}
 set -euo pipefail
 
@@ -27,9 +36,27 @@ frags=({{ $wo.docs | squote }}/slack-*.md)
 {{- end }}
 
 {
+{{- if eq $playbook "agent-slack" }}
 cat <<'AGENT_SLACK_BASE_EOF'
-{{ includeTemplate "agent-slack-base.md" | trim }}
+{{ include ".chezmoiassets/agent-slack-base.md" | trim }}
 AGENT_SLACK_BASE_EOF
+{{- else }}
+overlay_playbook={{ if $wo.enabled }}{{ joinPath $wo.docs "playbooks/slack.md" | squote }}{{ else }}''{{ end }}
+if [ -n "$overlay_playbook" ] && [ -f "$overlay_playbook" ]; then
+  cat "$overlay_playbook"
+else
+  printf 'agent-slack-doc: the work overlay has no Slack playbook yet; wrote a placeholder to %s\n' "$dest" >&2
+  cat <<'AGENT_SLACK_MISSING_EOF'
+# Slack Conventions
+
+This machine takes its Slack playbook from the work overlay, and the overlay
+is not present yet, so there is no Slack guidance here. Do not fall back to the
+`agent-slack` CLI: this machine is not set up for it. Tell Prateek that the
+work overlay needs configuring: `[data.work_overlay]` in the chezmoi config,
+then `chezmoi apply` twice.
+AGENT_SLACK_MISSING_EOF
+fi
+{{- end }}
 printf '\n\n'
 if [ "${#frags[@]}" -gt 0 ]; then
   cat "${frags[@]}"

@@ -58,4 +58,12 @@
 {{-     fail (printf "features.tmpl: unknown agent %q in agent_clis (add it to home/.chezmoidata/agents.toml)" $id) -}}
 {{-   end -}}
 {{- end -}}
+{{- /* agent_plugins_off names plugins declared in agent_plugins.toml (ADR 0065).
+       An unknown name would turn nothing off, silently; fail here too. */ -}}
+{{- $plugins := dig "agent_plugins" (dict) . -}}
+{{- range $name := default (list) (dig "agent_plugins_off" (list) $f) -}}
+{{-   if not (hasKey $plugins $name) -}}
+{{-     fail (printf "features.tmpl: unknown plugin %q in agent_plugins_off (it is not declared in home/.chezmoidata/agent_plugins.toml)" $name) -}}
+{{-   end -}}
+{{- end -}}
 {{- $f | toJson -}}

@@ -365,6 +365,24 @@ class PluginReconcileTests(PackageTestCase):
         self.assertIn("codex plugin add off@prateek-local", self.log.read_text())
         self.assertFalse(json.loads(self.state.read_text())["codex"]["off@prateek-local"]["enabled"])
 
+    def test_a_package_the_machine_keeps_off_is_uninstalled_everywhere_and_stays_out(self):
+        result = self.reconcile("--off", "nope", expected_status=1)
+        self.assertIn(b"--off names no published package: nope", result.stderr)
+        self.assertFalse(self.log.exists())
+        skills = self.home / ".cursor/skills"
+        skills.mkdir(parents=True)
+        (skills / "on-skill").symlink_to(self.plugins / "plugins/on/skills/on-skill")
+        every_client = ("--agent", "omp", "--agent", "cursor-agent", "--off", "on")
+        self.reconcile(*every_client)
+        state = json.loads(self.state.read_text())
+        for agent in ("claude", "codex", "omp"):
+            self.assertNotIn("on@prateek-local", state[agent])
+            self.assertEqual(state[agent]["off@prateek-local"], {"enabled": False, "version": "1.0.0"})
+        self.assertEqual(state["claude"]["other@other-mkt"], {"enabled": True, "version": "2.0.0"})
+        self.assertFalse((skills / "on-skill").is_symlink())
+        self.log.write_text("")
+        self.reconcile(*every_client)
+        self.assertEqual([line for line in self.log.read_text().splitlines() if " list" not in line], [])
 
     def overlay_marketplace(self, version="0.1.0", plugins=None):
         return write_overlay_marketplace(self.work / "overlay/agent-plugins", plugins, version=version)
@@ -694,6 +712,35 @@ class WorkOverlayTemplateTests(RepoTestCase):
                 slack = (self.home / ".agents/docs/slack.md").read_text()
                 self.assertIn(expected, slack)
                 self.assertEqual("#acme-oncall" in slack, expected == "#acme-oncall")
+
+    def test_slack_doc_takes_the_playbook_the_machine_selects(self):
+        docs = self.home / ".local/share/dotfiles/work-overlay/users/me/agents/docs"
+        (docs / "playbooks").mkdir(parents=True)
+        (docs / "playbooks/slack.md").write_text("# Slack Conventions (fixture daemon)\n\nFIXTURE-PLAYBOOK\n")
+        (docs / "slack-channels.md").write_text("## Internal map\n\n#acme-oncall\n")
+        script = "home/.chezmoiscripts/run_onchange_after_37-agent-slack-doc.sh.tmpl"
+        public, overlay, placeholder = "agent-slack message send", "FIXTURE-PLAYBOOK", "from the work overlay, and the overlay"
+        for machine_type, data, expected in (("devbox", self.overlay, overlay), ("devbox", None, placeholder),
+                                             ("work", self.overlay, public), ("personal", None, public)):
+            with self.subTest(machine_type=machine_type, overlay=bool(data)):
+                path = self.work / "compose-slack-doc.sh"
+                path.write_bytes(self.render(script, machine_type, data=data))
+                self.command(["bash", str(path)])
+                slack = (self.home / ".agents/docs/slack.md").read_text()
+                for text in (public, overlay, placeholder):
+                    self.assertEqual(text in slack, text == expected, text)
+                self.assertEqual("#acme-oncall" in slack, bool(data))
+
+    def test_slack_doc_refuses_an_unknown_slack_playbook(self):
+        script = "home/.chezmoiscripts/run_onchange_after_37-agent-slack-doc.sh.tmpl"
+        override = {"chezmoi": {"hostname": "dotfiles-test-host", "os": "linux"}, "machine_type": "devbox",
+                    "machines_local": {"slack_playbook": "agentD"}}
+        stderr = self.command([
+            "chezmoi", "--source", str(ROOT), "--config", str(self.config), "--destination", str(self.home),
+            "--cache", str(self.work / "cache"), "--persistent-state", str(self.work / "state.boltdb"), "--no-tty",
+            "--override-data", json.dumps(override), "execute-template", "--file", str(ROOT / script),
+        ], expected_status=1).stderr
+        self.assertIn(b'unknown slack_playbook "agentD"', stderr)
 
 
 class CodexRpcTests(RepoTestCase):

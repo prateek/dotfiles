@@ -30,7 +30,9 @@ payload trees without following cache symlinks. Other symlinks are rejected.
 
 Package policy is separate: `home/.chezmoidata/agent_plugins.toml` requires an
 explicit boolean `default_loaded` for every published package, and nothing else.
-Every package goes to every harness ([ADR 0059](../../../../docs/adr/0059-one-plugin-set-for-every-harness.md)).
+Every package goes to every harness ([ADR 0059](../../../../docs/adr/0059-one-plugin-set-for-every-harness.md)),
+unless the machine names it in `agent_plugins_off` in `machines.toml`, which
+uninstalls it there ([ADR 0065](../../../../docs/adr/0065-a-machine-can-keep-a-plugin-off.md)).
 There is no implicit enabled default. Pi and OMP follow the same policy. Cursor
 gets the skills of every default-loaded package as links in `~/.cursor/skills`;
 see [reconciliation](plugin-reconcile.md).

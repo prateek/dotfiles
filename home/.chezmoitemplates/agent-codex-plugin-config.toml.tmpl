@@ -1,9 +1,12 @@
+{{- $f := includeTemplate "features.tmpl" . | fromJson -}}
+{{- /* A plugin in agent_plugins_off (ADR 0065) is pinned disabled, not omitted:
+       the settings merge keeps a stale true. */ -}}
 [marketplaces.prateek-local]
 source_type = "local"
 source = "{{ .chezmoi.homeDir }}/.agents/plugins"
 {{ range $name, $policy := .agent_plugins }}
 [plugins."{{ $name }}@prateek-local"]
-enabled = {{ $policy.default_loaded }}
+enabled = {{ and $policy.default_loaded (not (has $name $f.agent_plugins_off)) }}
 {{ end }}
 {{ range (get . "agent_upstream_plugins" | default (list)) }}
 [marketplaces.{{ .marketplace }}]

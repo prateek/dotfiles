@@ -32,11 +32,12 @@
 {{- end -}}
 
 {{- /* The work overlay repo, branch, and directory name the employer, and this
-       repo is public, so they live only in the rendered config. Prompt on work,
-       where the private_overlay feature is on; leaving the repo empty disables
-       the overlay. See docs/adr/0039-work-overlay-in-work-repo.md. */ -}}
+       repo is public, so they live only in the rendered config. Prompt on work
+       and devbox, where the private_overlay feature is on; leaving the repo
+       empty disables the overlay. See docs/adr/0039-work-overlay-in-work-repo.md
+       and docs/adr/0066-slack-playbook-per-machine.md. */ -}}
 {{- $workOverlay := dig "work_overlay" dict . -}}
-{{- if and (not $workOverlay) (eq $machineType "work") -}}
+{{- if and (not $workOverlay) (has $machineType (list "work" "devbox")) -}}
 {{-   $workOverlay = dict
         "repo" (promptStringOnce . "work_overlay.repo" "Work overlay git URL (empty disables it)" "")
         "ref" (promptStringOnce . "work_overlay.ref" "Work overlay branch" "")

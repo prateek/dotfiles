@@ -15,6 +15,10 @@
 set -euo pipefail
 
 {{- $f := includeTemplate "features.tmpl" . | fromJson }}
+{{- /* Plugins this machine keeps off (agent_plugins_off, ADR 0065): the reconciler
+       uninstalls them and the skill library leaves them out. */}}
+{{- $off := "" }}
+{{- range $f.agent_plugins_off }}{{ $off = printf "%s --off %s" $off (. | squote) }}{{ end }}
 
 generator="{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/materialize-agent-plugins"
 reconciler="{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/reconcile-agent-plugins"
@@ -52,10 +56,10 @@ if [ -z "$agents" ]; then
 else
   # shellcheck disable=SC2086
   run_timed "reconcile agent plugin installs" \
-    "$reconciler" --apply --plugins-root "$HOME/.agents/plugins" $agents
+    "$reconciler" --apply --plugins-root "$HOME/.agents/plugins" $agents{{ $off }}
 fi
 
 "{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/retire-legacy-agent-packages"
 
 run_timed "generate skill library" \
-  "{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/generate-skill-library"
+  "{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/generate-skill-library"{{ $off }}

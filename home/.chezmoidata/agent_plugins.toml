@@ -1,5 +1,6 @@
 # Authored plugins and the adapters we keep for their patches. Every plugin goes to
-# every harness. Official plugins are in agent_upstream_plugins.toml.
+# every harness, unless the machine names it in agent_plugins_off (machines.toml),
+# which uninstalls it there. Official plugins are in agent_upstream_plugins.toml.
 
 [agent_plugins.core]
 default_loaded = true
@@ -26,6 +27,9 @@ default_loaded = false
 default_loaded = false
 
 [agent_plugins.review]
+default_loaded = true
+
+[agent_plugins.slack]
 default_loaded = true
 
 [agent_plugins.utils-agent]

@@ -18,6 +18,12 @@ only `prateek-local`. Use `--plugins-root` and `--policy` for isolated state;
 `--dry-run` reads native state and prints planned mutations. Invalid input fails
 before native mutations. Each inventory and registration is read once.
 
+`--off PACKAGE` names a package the machine keeps off (`agent_plugins_off` in
+`machines.toml`). Each client uninstalls it and never installs it. Script 36
+passes the machine's list; pass the same names in a hand-run, or the run
+reinstalls the package. `chezmoi execute-template '{{ (includeTemplate
+"features.tmpl" . | fromJson).agent_plugins_off }}'` prints the list.
+
 `--overlay --plugins-root DIR` reconciles a hand-maintained marketplace instead,
 such as the work overlay ([ADR 0039](../../../../docs/adr/0039-work-overlay-in-work-repo.md)).
 It reads DIR's Claude and Codex catalogs directly, with no build, receipt, or

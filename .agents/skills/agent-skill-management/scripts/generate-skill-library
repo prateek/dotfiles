@@ -10,7 +10,7 @@ from pathlib import Path
 import tempfile
 import tomllib
 
-from agent_skill_lib import POLICY_PATH, REPO_ROOT, load_published_packages
+from agent_skill_lib import POLICY_PATH, REPO_ROOT, load_published_packages, without_off
 from skill_console.frontmatter import FrontmatterError, parse, parse_text
 
 
@@ -72,8 +72,8 @@ def native_requirements(root, manifest):
             if (root / path).exists()] + [key for key in ("hooks", "mcpServers", "agents") if manifest.get(key)]
 
 
-def generate(artifact, policy, upstream, registry):
-    packages = load_published_packages(artifact, policy)
+def generate(artifact, policy, upstream, registry, off=()):
+    packages = without_off(load_published_packages(artifact, policy), off)
     inputs = [fingerprint(p) for p in (artifact / "release.json", policy, upstream)]
     entries, coverage = [], []
     for package in packages:
@@ -131,9 +131,12 @@ def main():
     parser.add_argument("--policy", type=Path, default=POLICY_PATH)
     parser.add_argument("--upstream-policy", type=Path, default=REPO_ROOT / "home/.chezmoidata/agent_upstream_plugins.toml")
     parser.add_argument("--claude-registry", type=Path, default=Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "plugins/installed_plugins.json")
+    parser.add_argument("--off", action="append", default=[], metavar="PACKAGE",
+                        help="a package this machine keeps off (agent_plugins_off); left out of the index")
     parser.add_argument("--output", type=Path, default=Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "agent-skills/catalog.json")
     args = parser.parse_args()
-    result = generate(args.plugins_root.absolute(), args.policy.absolute(), args.upstream_policy.absolute(), args.claude_registry.absolute())
+    result = generate(args.plugins_root.absolute(), args.policy.absolute(), args.upstream_policy.absolute(),
+                      args.claude_registry.absolute(), args.off)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(mode="w", dir=args.output.parent, delete=False) as stream:
         json.dump(result, stream, indent=2)

@@ -14,7 +14,7 @@ completion criteria. Maintain the human-edited chezmoi source under
 1. **Locate the owner.** Read `home/dot_agents/AGENTS.md`, the relevant topic
    docs, and any source that generates a rendered doc. Keep repo-specific
    instructions in the owning repository. For `~/.agents/docs/slack.md`, edit
-   `home/.chezmoitemplates/agent-slack-base.md` or its private overlay. Finish
+   `home/.chezmoiassets/agent-slack-base.md` or its private overlay. Finish
    when every instruction being changed has an identified source and audience.
 
 2. **Place each meaning once.** Use this hierarchy:

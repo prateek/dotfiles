@@ -1,4 +1,5 @@
 {{- $a := includeTemplate "agents.tmpl" . | fromJson -}}
+{{- $f := includeTemplate "features.tmpl" . | fromJson -}}
 # Standalone CLIs installed via mise.
 #
 # Sections group CLIs by purpose, not by install backend. Within a section,
@@ -39,7 +40,11 @@
 "npm:@tobilu/qmd" = "latest"                               # qmd; local wiki and session-history search
 "npm:acpx" = "latest"                                      # acpx CLI; acpx + acpx-cli skills (utils-agent), headless ACP client
 "npm:agent-browser" = "latest"                             # browser skill (utils-agent); terminal page driver
-"npm:agent-slack" = "latest"                               # agent-slack CLI; slack skill (utils-agent), see ~/.agents/docs/slack.md
+{{- /* Serves only the slack plugin, so it follows agent_plugins_off (ADR 0065);
+       run_onchange_after_20-mise-install uninstalls it where the plugin is off. */}}
+{{- if not (has "slack" $f.agent_plugins_off) }}
+"npm:agent-slack" = "latest"                               # agent-slack CLI; agent-slack skill (slack plugin), see ~/.agents/docs/slack.md
+{{- end }}
 "pipx:absurdctl" = "latest"                                # durable-workflow CLI for agent use
 "pipx:obsidian-wiki" = "latest"                            # obsidian-wiki plugin pkg + wiki-agent-sessions repo (sessions-build/query, lint)
 

@@ -43,6 +43,10 @@ pin_hostname = false
 # agent picker all derive from this list (ADR 0041). crit's agent_cmd is set
 # only when claude is listed. Empty by default so a machine opts in explicitly.
 agent_clis = []
+# Local plugins this machine does not get, by name from agent_plugins.toml. No
+# harness installs one, apply uninstalls a copy, and a CLI that serves only that
+# plugin (npm:agent-slack for slack) goes with it (ADR 0065).
+agent_plugins_off = []
 # Prolo Ring profile, labels, and cheat sheet (run_after_48). On for hosts the
 # ring pairs with; the ring itself is flashed from Prolo Studio by hand.
 prolo_ring = false
@@ -86,6 +90,13 @@ agent_assets_synced = false
 # launchd KeepAlive agent. The box name comes from DEVBOX_WS in ~/.devbox.local
 # at run time, so a rebuild needs no re-render.
 devbox_orca_tunnel = false
+# Which Slack playbook ~/.agents/docs/slack.md renders. "agent-slack" is the
+# public one (home/.chezmoiassets/agent-slack-base.md): it drives the
+# agent-slack CLI with an imported desktop session. "overlay" takes the playbook
+# from the work overlay (agents/docs/playbooks/slack.md), for a host whose Slack
+# access is DAYJOB's own. See run_onchange_after_37-agent-slack-doc and
+# docs/adr/0066-slack-playbook-per-machine.md.
+slack_playbook = "agent-slack"
 # Render the git config to ~/.config/git/config instead of ~/.gitconfig, for a
 # machine where another owner writes ~/.gitconfig. Git reads the XDG file
 # first, so that owner's identity and credential settings win.
@@ -181,7 +192,13 @@ apply_macos_defaults = false
 system_activates_mise = true
 agent_assets_synced = true
 git_config_xdg = true
+# The devbox reads Slack through DAYJOB tooling, so its playbook and the
+# internal map both come from the work overlay.
+private_overlay = true
+slack_playbook = "overlay"
 agent_clis = ["claude", "omp", "pi"]
+# The agent-slack CLI cannot get credentials here: no Slack desktop app or browser.
+agent_plugins_off = ["slack"]
 
 # Personal daily-driver MacBook.
 [machines.host.prateek-personal-mbp]

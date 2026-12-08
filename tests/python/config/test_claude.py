@@ -82,8 +82,10 @@ class ClaudeSettingsTests(RepoTestCase):
         templates = source / ".chezmoitemplates"
         templates.mkdir(parents=True)
         (source / ".chezmoidata").mkdir()
-        shutil.copyfile(ROOT / "home/.chezmoidata/agent_plugins.toml", source / ".chezmoidata/agent_plugins.toml")
+        for name in ("agent_plugins.toml", "machines.toml", "agents.toml"):
+            shutil.copyfile(ROOT / "home/.chezmoidata" / name, source / ".chezmoidata" / name)
         shutil.copyfile(ROOT / self.plugin_template, templates / "agent-claude-plugin-settings.json.tmpl")
+        shutil.copyfile(ROOT / "home/.chezmoitemplates/features.tmpl", templates / "features.tmpl")
         (templates / "work-overlay.tmpl").write_text(json.dumps({"enabled": False, "marketplace": ""}))
         (templates / "claude-settings-managed.json.tmpl").write_text(json.dumps({"hooks": {
             "PermissionRequest": [hook_block("printf managed-plan-hook", "ExitPlanMode")],

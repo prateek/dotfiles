@@ -2,6 +2,7 @@ import json
 import tomllib
 
 from tests.support.python import ROOT, RepoTestCase
+from .plugins import package_policy
 
 CATALOGUE = tomllib.loads((ROOT / "home/.chezmoidata/agents.toml").read_text())["agents"]
 MATRIX = {
@@ -74,3 +75,33 @@ class AgentCatalogueTests(RepoTestCase):
         for agent in ("claude", "codex", "omp"):
             self.assertIn(f'agents="$agents --agent {agent}"', rendered)
         self.assertNotIn("--agent gemini", rendered)
+
+    def test_a_machine_keeps_an_off_plugin_out_of_every_client_and_drops_its_cli(self):
+        def rendered(machine, **data):
+            render = lambda path: self.render(path, machine, data=data).decode()
+            codex = tomllib.loads(render("home/.chezmoitemplates/agent-codex-plugin-config.toml.tmpl"))["plugins"]
+            pi = json.loads(render("home/dot_pi/agent/claude-plugins.json.tmpl"))["plugins"]
+            return {
+                "claude": json.loads(render("home/.chezmoitemplates/agent-claude-plugin-settings.json.tmpl"))["enabledPlugins"],
+                "codex": {name: entry["enabled"] for name, entry in codex.items()},
+                "pi": {name: entry["enabled"] for name, entry in pi.items()},
+                # Script 36 passes it to the reconciler (Claude, Codex, OMP, Cursor) and to the skill library.
+                "hook": render("home/.chezmoiscripts/run_onchange_after_36-agent-plugins.sh.tmpl").count("--off 'slack'"),
+                "cli": "npm:agent-slack" in tomllib.loads(render("home/dot_config/mise/conf.d/clis.toml.tmpl"))["tools"],
+            }
+
+        devbox = rendered("devbox")
+        self.assertIs(devbox["claude"]["slack@prateek-local"], False)
+        self.assertIs(devbox["claude"]["utils-agent@prateek-local"], True)
+        self.assertEqual(devbox["claude"], package_policy(off={"slack"}))
+        self.assertEqual(devbox["codex"], package_policy(retired=False, off={"slack"}))
+        # Pi renders its file whole and leaves the plugin out; the merged configs pin it disabled.
+        self.assertEqual(devbox["pi"], {name: on for name, on in devbox["claude"].items() if name != "slack@prateek-local"})
+        self.assertEqual((devbox["hook"], devbox["cli"]), (2, False))
+        for machine, data in (("personal", {}), ("devbox", {"machines_local": {"agent_plugins_off": []}})):
+            with self.subTest(machine=machine, data=data):
+                on = rendered(machine, **data)
+                self.assertEqual(on["claude"], package_policy())
+                self.assertEqual(on["codex"], package_policy(retired=False))
+                self.assertEqual(on["pi"], on["claude"])
+                self.assertEqual((on["hook"], on["cli"]), (0, True))

@@ -27,6 +27,7 @@ class MachineFeaturesTests(RepoTestCase):
                 "touchid_sudo": True,
                 "groups": ["core", "mac-desktop", "ai-agent-apps", "developer-tools", "mac-developer-tools", "personal-apps", "forks"],
                 "agent_clis": ["claude", "codex", "omp", "pi", "gemini"],
+                "agent_plugins_off": [],
                 "run_install_scripts": True, "apply_macos_defaults": True,
                 "secrets_enabled": True, "elevation": "none",
                 "private_overlay": False, "granola_mcp": True, "tls_inspection": False,
@@ -45,14 +46,18 @@ class MachineFeaturesTests(RepoTestCase):
                 "touchid_sudo": True,
                 "groups": ["core", "mac-desktop", "ai-agent-apps", "developer-tools", "mac-developer-tools", "work-apps", "forks"],
                 "agent_clis": ["claude", "pi"],
+                "agent_plugins_off": [],
                 "private_overlay": True, "elevation": "jamf-self-service", "granola_mcp": False,
                 "tls_inspection": True, "mcp_gateway_browser_hook": True,
                 "devbox_orca_tunnel": True,
+                "slack_playbook": "agent-slack",
             },
             "devbox": {
                 "groups": ["devbox"],
                 "agent_clis": ["claude", "omp", "pi"],
+                "agent_plugins_off": ["slack"],
                 "apply_macos_defaults": False, "agent_assets_synced": True, "git_config_xdg": True,
+                "private_overlay": True, "slack_playbook": "overlay",
             },
         }
         for machine, fields in expected.items():
@@ -135,6 +140,11 @@ class MachineFeaturesTests(RepoTestCase):
         stderr = self.refuse({"machine_type": "personal", "machines_local": {"agent_clis": ["claude", "clawd"]}})
         self.assertIn(b'unknown agent "clawd" in agent_clis', stderr)
         self.assertIn(b"agents.toml", stderr)
+
+    def test_unknown_off_plugin_fails_with_a_policy_diagnostic(self):
+        stderr = self.refuse({"machine_type": "personal", "machines_local": {"agent_plugins_off": ["slak"]}})
+        self.assertIn(b'unknown plugin "slak" in agent_plugins_off', stderr)
+        self.assertIn(b"agent_plugins.toml", stderr)
 
     def test_a_type_must_declare_its_os(self):
         stderr = self.refuse({"machine_type": "headless", "machines": {"type": {"headless": {"groups": ["core"]}}}})

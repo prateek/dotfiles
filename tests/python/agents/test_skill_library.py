@@ -53,10 +53,10 @@ class SkillLibraryTests(unittest.TestCase):
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         return result
 
-    def generate(self):
+    def generate(self, *args):
         self.receipt()
         self.run_cli(GENERATOR, "--plugins-root", self.artifact, "--policy", self.policy,
-                     "--upstream-policy", self.upstream, "--claude-registry", self.registry, "--output", self.catalog)
+                     "--upstream-policy", self.upstream, "--claude-registry", self.registry, "--output", self.catalog, *args)
         return json.loads(self.catalog.read_text())
 
     def read(self, name, *args, success=True):
@@ -80,6 +80,12 @@ class SkillLibraryTests(unittest.TestCase):
         self.assertIn(str(base / 'plain'), output)
         self.assertTrue((base / 'plain/references/example.md').is_file())
         self.assertIn('exact qualified', self.read('unknown', success=False).stderr)
+
+    def test_a_package_the_machine_keeps_off_is_left_out_of_the_index(self):
+        self.assertEqual([entry["id"] for entry in self.generate()["skills"]], ["prateek-local/off/plain"])
+        catalog = self.generate("--off", "off")
+        self.assertEqual((catalog["skills"], catalog["coverage"]), ([], []))
+        self.assertIn("exact qualified", self.read("prateek-local/off/plain", success=False).stderr)
 
     def test_stale_policy_and_changed_skill_refused(self):
         self.generate()

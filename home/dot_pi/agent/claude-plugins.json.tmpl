@@ -1,6 +1,11 @@
+{{- $f := includeTemplate "features.tmpl" . | fromJson -}}
+{{- /* A plugin in agent_plugins_off (ADR 0065) is left out: this file is rendered
+       whole, and Pi uninstalls a plugin its config no longer declares. */ -}}
 {{- $plugins := dict -}}
 {{- range $name, $policy := .agent_plugins -}}
+{{- if not (has $name $f.agent_plugins_off) -}}
 {{- $_ := set $plugins (printf "%s@prateek-local" $name) (dict "enabled" $policy.default_loaded) -}}
+{{- end -}}
 {{- end -}}
 {{- $markets := dict "prateek-local" (dict "source" (printf "%s/.agents/plugins" .chezmoi.homeDir) "autoupdate" false) -}}
 {{- range (get . "agent_upstream_plugins" | default (list)) -}}

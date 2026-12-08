@@ -107,6 +107,7 @@ findings in the appropriate document and remove resolved experiment scaffolding.
 - Non-plist payloads that should not be templated stay under `home/.chezmoiassets/` and load via `include`, not `includeTemplate`.
 - Do not reintroduce `home/.chezmoidata/apps/*.toml`; that mechanism was retired with `bin/dotfiles`.
 - Gate optional app config in `home/.chezmoiignore`. Do not render empty placeholder config for absent apps.
+- When config or agent guidance differs by machine, decide it at apply: add a flat feature to `machines.toml`, read it through `features.tmpl`, and render only that machine's branch. Do not ship every branch with a runtime probe for the agent or script to choose. Keep a runtime check only for state apply cannot know, as `devbox_orca_tunnel` does for the box name. `slack_playbook` is the worked example.
 - Secret-backed configs and licenses are private templates under `home/`, driven by `home/.chezmoidata/secrets.toml` and `licenses.toml`; store only obfuscated `op://` refs.
 - Raw app captures live under `${XDG_STATE_HOME:-~/.local/state}/dotfiles/captures/`, not in the repo.
 - Mac App Store entries are opt-in with `DOTFILES_INSTALL_MAS_APPS=true`.

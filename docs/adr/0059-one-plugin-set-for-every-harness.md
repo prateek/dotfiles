@@ -1,16 +1,18 @@
 ---
 status: accepted
 doc_type: adr
-summary: "Every plugin goes to every harness a machine selects in agent_clis: the per-client policy flags are gone, Codex installs upstream Claude-format catalogs natively, and local adapters exist only to carry patches we keep."
+summary: "The plugins a machine gets are the same on every harness it selects in agent_clis: the per-client policy flags are gone, Codex installs upstream Claude-format catalogs natively, and local adapters exist only to carry patches we keep. A machine can drop named plugins (ADR 0065)."
 owner: Prateek
 created: 2026-10-20
-updated: 2026-10-20
+updated: 2026-12-08
 related:
   - 0049-official-agent-plugin-marketplaces.md
   - ../plans/agent-marketplace-layout-plan.md
   - ../research/agent-marketplace-adapter-layout-research.md
   - ../references/agent-marketplace.md
   - 0041-agent-clis-single-declaration.md
+  - 0065-a-machine-can-keep-a-plugin-off.md
+status_detail: "Refined by ADR 0065 (proposed): a machine keeps the local plugins it names in agent_plugins_off uninstalled, on every harness alike. The body is locked and predates that; where it says every plugin goes to every harness, read every plugin the machine keeps."
 ---
 
 # ADR 0059 — One plugin set for every harness

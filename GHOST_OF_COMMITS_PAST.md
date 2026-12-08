@@ -32,3 +32,11 @@ Skills: `utils-agent:acpx`, `utils-agent:workflow-viewer`, `chezmoi-management`.
 - `just test-orca-shortcuts-docker --entrypoint orcactl --orca-version 1.4.224 --scenario paired`; all checks pass.
 
 Skills: `utils-agent:orca-cli`.
+
+## 2026-12-08: Slack playbook per machine and the slack plugin split (docs/adr/0066-slack-playbook-per-machine.md)
+
+- On a Mac after `chezmoi apply`: `claude plugin list` shows `slack@prateek-local` enabled, and a new session lists `slack:agent-slack`.
+- On the work Mac: `~/.agents/docs/slack.md` opens with the agent-slack playbook and ends with the Chronosphere map.
+- In pi on a Mac, after `/claude:plugin apply`: the `agent-slack` skill loads.
+
+Skills: `agent-skill-management`, `chezmoi-management`.

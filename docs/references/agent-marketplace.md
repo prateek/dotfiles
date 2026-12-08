@@ -4,7 +4,7 @@ doc_type: reference
 summary: "Isolated APM source/build project, host activation, recovery, and validation lanes."
 owner: Prateek
 created: 2026-09-07
-updated: 2026-10-24
+updated: 2026-12-08
 related:
   - ../../agent-marketplace/README.md
   - ../../.agents/skills/agent-skill-management/SKILL.md
@@ -27,7 +27,8 @@ live marketplace.
 
 Official sources, plugin identities, and enabled defaults are declared in
 `home/.chezmoidata/agent_upstream_plugins.toml`. Every harness installs every
-plugin, local or official ([ADR 0059](../adr/0059-one-plugin-set-for-every-harness.md)).
+plugin, local or official ([ADR 0059](../adr/0059-one-plugin-set-for-every-harness.md)),
+except the local plugins a machine [keeps off](#plugins-a-machine-keeps-off).
 Native clients install official plugins directly, Codex included, from their
 upstream Claude-format catalogs. The local project builds authored skills plus
 the adapters we keep for their patches. See
@@ -69,6 +70,7 @@ The consumer boundary is:
 | `agent-marketplace/src/` | Authored content and reviewed patches and overlays, per plugin |
 | `agent-marketplace/build/marketplace` | Validated disposable native artifact |
 | `home/.chezmoidata/agent_plugins.toml` | Default enablement for every local plugin |
+| `agent_plugins_off` in `home/.chezmoidata/machines.toml` | Local plugins a machine does not install |
 | `home/.chezmoidata/agent_upstream_plugins.toml` | Official native sources, enabled defaults, and retired official installs |
 | `~/.agents/plugins` | Materialized shared marketplace |
 | `~/.agents/plugins.previous` | Previous artifact retained for rollback |
@@ -77,8 +79,8 @@ The consumer boundary is:
 | `~/AGENTS.md` | Managed symlink to `.agents/AGENTS.md`, read by Claude Code as a parent directory |
 | Claude/Codex native caches | Native client CLIs and app-server APIs |
 
-The enabled local packages are `core`, `review`, `utils-agent`, and the Matt
-Pocock, Better Writing, and Crit adapters. Official last30days is enabled; other
+The enabled local packages are `core`, `review`, `slack`, `utils-agent`, and the
+Matt Pocock, Better Writing, and Crit adapters. Official last30days is enabled; other
 official plugins and local packages remain disabled. Pstack is a disabled
 adapter that imports the whole upstream collection and mirrors human-only
 controls into Codex sidecars. The
@@ -118,10 +120,30 @@ maintenance work. The [test index](../../tests/README.md#agent-package-checks)
 separates portable packaging checks, consumer checks, native client checks,
 console producer parity, and authenticated evals.
 
+## Plugins a machine keeps off
+
+`agent_plugins_off` in `machines.toml` names the local plugins a machine does
+not get ([ADR 0065](../adr/0065-a-machine-can-keep-a-plugin-off.md)). It is
+empty by default; the devbox lists `slack`, whose `agent-slack` CLI cannot get
+credentials there. `features.tmpl` fails the render for a name that
+`agent_plugins.toml` does not declare.
+
+Script 36 passes each name as `--off` to the reconciler and to the skill
+library generator. Claude, Codex, and OMP uninstall the plugin, Cursor loses
+its skill links, and the index leaves it out. The Claude and Codex config
+templates pin it disabled, because their merges keep stale keys; Pi's
+desired-state file omits it. The materialized artifact still contains it.
+`npm:agent-slack` renders into the mise config only where `slack` is on, and
+`run_onchange_after_20-mise-install` uninstalls it where `slack` is off.
+
+A hand-run reconcile on such a machine needs the same `--off` names; without
+them it reinstalls the plugin.
+
 ## On-demand skill library
 
 `utils-agent:skill-library` discovers skills in every plugin whose policy has
-`default_loaded = false`. There is no separate discovery allowlist. Script 36
+`default_loaded = false`, except plugins the machine keeps off. There is no
+separate discovery allowlist. Script 36
 runs `generate-skill-library` after reconciliation and writes
 `${XDG_STATE_HOME:-~/.local/state}/agent-skills/catalog.json`. Regenerate it without
 changing activation from the dotfiles checkout:

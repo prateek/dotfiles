@@ -9,6 +9,7 @@
 # mise mcporter sha256: {{ include "dot_config/mise/conf.d/mcporter.toml" | sha256sum }}
 {{- end }}
 # agent_clis: {{ join "," $f.agent_clis }}
+# agent_plugins_off: {{ join "," $f.agent_plugins_off }}
 
 {{- if $f.run_install_scripts }}
 if ! have mise; then
@@ -45,6 +46,10 @@ run_timed "mise install" mise exec node -- mise install -y || warn "mise install
 {{- if eq $agent.install "mise" }}
 mise_retire {{ $id | quote }} {{ $agent.mise | quote }}
 {{- end }}
+{{- end }}
+{{- /* clis.toml.tmpl installs this CLI only where the slack plugin is on (ADR 0065). */}}
+{{- if has "slack" $f.agent_plugins_off }}
+mise_retire "agent-slack" "npm:agent-slack"
 {{- end }}
 {{- else }}
 log "mise runtime install disabled."

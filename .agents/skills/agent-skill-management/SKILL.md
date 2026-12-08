@@ -9,7 +9,9 @@ Use `agent-marketplace/` for the portable source/build project. It is sorted by
 origin: `vendor/` holds the single `apm.yml`, lock, and committed `apm_modules/`;
 `src/` defines separate plugins with their own selections, authored content,
 patches, and native metadata; `marketplace.toml` lists them in catalog order. Host activation
-policy lives in `home/.chezmoidata/agent_plugins.toml`. Official marketplace sources and client defaults live in
+policy lives in `home/.chezmoidata/agent_plugins.toml`; a machine keeps a local plugin
+uninstalled by naming it in `agent_plugins_off` in `home/.chezmoidata/machines.toml`.
+Official marketplace sources and client defaults live in
 `home/.chezmoidata/agent_upstream_plugins.toml`; prefer those direct native
 installs wherever the client supports the upstream catalog and enabled defaults.
 Choose the upstream maintainer's repository or marketplace ahead of curated

@@ -15,7 +15,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from agent_skill_lib import POLICY_PATH, load_overlay_packages, load_published_packages
+from agent_skill_lib import POLICY_PATH, load_overlay_packages, load_published_packages, without_off
 from codex_rpc import enabled_edit, requests
 
 DRY_RUN = False
@@ -204,6 +204,8 @@ def main() -> int:
     parser.add_argument("--plugins-root", type=Path, default=Path.home() / ".agents/plugins")
     parser.add_argument("--policy", type=Path, default=POLICY_PATH)
     parser.add_argument("--refresh-disabled", action="append", default=[], metavar="PACKAGE")
+    parser.add_argument("--off", action="append", default=[], metavar="PACKAGE",
+                        help="a package this machine keeps off (agent_plugins_off): uninstalled, never installed")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--overlay", action="store_true",
                         help="--plugins-root is a hand-maintained overlay marketplace; --policy is ignored")
@@ -215,9 +217,12 @@ def main() -> int:
     try:
         root = args.plugins_root.expanduser().absolute()
         if args.overlay:
+            if args.off:
+                raise ValueError("--off names prateek-local packages; an overlay marketplace has none")
             marketplace, packages = load_overlay_packages(root)
         else:
-            marketplace, packages = "prateek-local", load_published_packages(root, args.policy)
+            # An off package leaves the desired set, so each client's owned-orphan pass uninstalls it.
+            marketplace, packages = "prateek-local", without_off(load_published_packages(root, args.policy), args.off)
         if set(args.refresh_disabled) - {p.package_id for p in packages if p.render["codex"] == "plugin"}:
             raise ValueError("--refresh-disabled must name an eligible published package")
         if args.json:

@@ -86,6 +86,14 @@ def load_published_packages(artifact: Path, policy_path: Path = POLICY_PATH) -> 
     return packages
 
 
+def without_off(packages: list[Package], off: Iterable[str]) -> list[Package]:
+    """Drop the plugins this machine keeps off (agent_plugins_off in machines.toml)."""
+    off = set(off)
+    if unknown := sorted(off - {package.package_id for package in packages}):
+        raise ValueError(f"--off names no published package: {', '.join(unknown)}")
+    return [package for package in packages if package.package_id not in off]
+
+
 def load_overlay_packages(root: Path) -> tuple[str, list[Package]]:
     """Read a hand-maintained marketplace (the work overlay) with no build receipt.
 

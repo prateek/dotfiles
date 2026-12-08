@@ -68,6 +68,10 @@ _Avoid_: profile, role, flavor
 Harness asset directories (`~/.claude/commands`, `skills`, `rules`, `agents`) that another tool on the machine replaces wholesale; the dotfiles leave targets under them unmanaged. The devbox has them.
 _Avoid_: allowlist profile (retired; see ADR 0043)
 
+**Off plugin**:
+A local plugin a machine names in `agent_plugins_off`: no harness on that machine installs it. A default-disabled plugin is different; it is installed and loads on request.
+_Avoid_: disabled plugin, excluded plugin
+
 **Devbox**:
 Prateek's personal Linux Cloud Workstation, provisioned by DAYJOB's tooling, and the machine type it runs.
 _Avoid_: devpod, DevPod, workstation (for the machine itself)

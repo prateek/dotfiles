@@ -59,6 +59,21 @@ PY
   [ ! -e "$FIXTURE/installs/tool" ]
 }
 
+@test "Mise bootstrap uninstalls the agent-slack CLI on a machine that keeps the slack plugin off" {
+  render_hook devbox
+  export TEST_MISE_LS='[{"version":"1.0","installed":true}]'
+  run_bash 0 "$FIXTURE/install.sh"
+  assert_success
+  [ -z "$stderr" ]
+  printf '%s\n' "trust $HOME/.config/mise/config.toml" 'install -y node' 'install -y go' \
+    'exec node -- mise install -y' \
+    'ls --json npm:@google/gemini-cli' 'where npm:@google/gemini-cli' 'uninstall --all npm:@google/gemini-cli' \
+    'ls --json npm:agent-slack' 'where npm:agent-slack' 'uninstall --all npm:agent-slack' \
+    > "$FIXTURE/expected.calls"
+  run -0 cmp "$FIXTURE/expected.calls" "$FIXTURE/mise.calls"
+  assert_success
+}
+
 @test "Mise bootstrap leaves a delisted agent alone when mise reports it absent" {
   render_hook work
   run_bash 0 "$FIXTURE/install.sh"
