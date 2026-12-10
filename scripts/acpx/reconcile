@@ -2,7 +2,6 @@
 """Discover machine model catalogs and validate selections supplied by the calling agent."""
 
 import argparse
-from datetime import datetime, timezone
 import fcntl
 import hashlib
 import json
@@ -13,19 +12,18 @@ import selectors
 import shutil
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.parse
 
 
 LEGACY_ALIASES = {"agpt", "agptx", "agptw", "aopus", "aopusx", "afable", "afablex", "agemini"}
 # Reports bake launch argv at commit time; bump this when launch() changes that
 # contract so an existing selection is re-made instead of executed as cached.
 LAUNCH_VERSION = 2
-# Google caps a user token at the account's reauthentication deadline, so its
-# lifetime drops below an hour only when that deadline is under an hour away.
-GOOGLE_LOGIN_MIN_SECONDS = 1800
 
 
 class RoutingError(Exception):
@@ -47,7 +45,7 @@ def validate(policy):
         route = policy["routes"][name]
         if route["agent"] not in policy["agent_clis"]:
             raise RoutingError(f"{name}: agent is not selected in agent_clis")
-        if route.get("credential_check") not in (None, "google-adc"):
+        if route.get("credential_check") not in (None, "pi-gateway"):
             raise RoutingError(f"{name}: unknown credential check")
     spec = policy["models"]
     if not 0 < spec["ttl_seconds"] <= spec["stale_seconds"]:
@@ -305,29 +303,37 @@ def check_gemini_access(cwd=None):
             raise RoutingError(f"{path}: Gemini external authentication cannot establish included access")
 
 
-def check_google_login(env):
-    fix = "run `gcloud auth application-default login`"
+def check_pi_gateway(route, env):
+    """Refuse a launch that would fail mid-run: off the corporate network, or without a gateway token."""
+    path = Path(env.get("PI_CODING_AGENT_DIR") or Path(env.get("HOME", Path.home())) / ".pi/agent") / "models.json"
+    fix = "the pi_ai_gateway feature links it from the work overlay on `chezmoi apply`"
     try:
-        proc = subprocess.run(["gcloud", "auth", "application-default", "print-access-token",
-                               "--format=value(expiry.datetime)"], env=env,
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
-    except FileNotFoundError:
-        raise RoutingError("gcloud is required to check the Google application-default login") from None
-    except subprocess.TimeoutExpired:
-        raise RoutingError("Google application-default login check timed out") from None
-    if proc.returncode:
-        if re.search(r"invalid_rapt|invalid_grant|[Rr]eauthentication", proc.stderr):
-            raise RoutingError(f"Google application-default credentials need reauthentication; {fix}")
-        reason = next((line.strip() for line in reversed(proc.stderr.splitlines()) if line.strip()), "no output")
-        raise RoutingError(f"Google application-default login check failed: {reason}")
-    try:
-        expiry = datetime.fromisoformat(proc.stdout.strip()).replace(tzinfo=timezone.utc)
-    except ValueError:
-        print("acpx: could not read the Google login's expiry; continuing without the check", file=sys.stderr)
-        return
-    remaining = (expiry - datetime.now(timezone.utc)).total_seconds()
-    if remaining < GOOGLE_LOGIN_MIN_SECONDS:
-        raise RoutingError(f"Google application-default login expires in {max(0, int(remaining // 60))} minutes; {fix}")
+        providers = read_json(path).get("providers")
+    except (OSError, ValueError, RoutingError) as error:
+        raise RoutingError(f"cannot read Pi's gateway providers ({error}); {fix}") from None
+    for name in route["providers"]:
+        provider = providers.get(name) if isinstance(providers, dict) else None
+        url = urllib.parse.urlsplit(provider.get("baseUrl", "")) if isinstance(provider, dict) else None
+        if not url or not url.hostname:
+            raise RoutingError(f"{path}: no {name} provider with a baseUrl; {fix}")
+        try:
+            socket.create_connection((url.hostname, url.port or 443), timeout=10).close()
+        except OSError as error:
+            raise RoutingError(f"AI gateway {url.hostname} is unreachable ({error}); "
+                               "connect to the corporate network") from None
+        key = provider.get("apiKey", "")
+        if not isinstance(key, str) or not key.startswith("!"):
+            continue
+        try:
+            # The token goes to a discarded pipe, never to output.
+            proc = subprocess.run(["sh", "-c", key[1:]], env=env, stdin=subprocess.DEVNULL,
+                                  capture_output=True, text=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise RoutingError(f"{name}: the gateway token command timed out") from None
+        if proc.returncode or not proc.stdout.strip():
+            reason = next((line.strip() for line in reversed(proc.stderr.splitlines()) if line.strip()),
+                          f"exit status {proc.returncode}, no token")
+            raise RoutingError(f"{name}: the gateway token command failed: {reason}")
 
 
 def discover(policy):
@@ -691,8 +697,8 @@ def main():
             current_access = claude_models(external, account_only=True)
         elif external["harness"] == "gemini":
             check_gemini_access(Path.cwd())
-        if external.get("credential_check") == "google-adc":
-            check_google_login(route_environment(external))
+        if external.get("credential_check") == "pi-gateway":
+            check_pi_gateway(external, route_environment(external))
         if current_access is not None and current_access != selected["external_access"]:
             raise RoutingError("authentication access source changed; refresh before launching")
         os.execvp(selected["argv"][0], selected["argv"])

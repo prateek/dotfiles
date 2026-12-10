@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Machine model discovery, agent-selected capability shortcuts, native delegation, access policy, and cache diagnostics."
 created: 2026-09-22
-updated: 2026-12-03
+updated: 2026-12-09
 related:
   - ../research/cursor-acp-model-selection.md
   - ../adr/0056-agent-selected-model-routing.md
@@ -61,9 +61,10 @@ from the user's Claude settings, the employer's gateway or Vertex, counts either
 as included, and rejects a personal login. Elsewhere Claude uses subscription
 access. Cursor is included only where `cursor-agent` is selected. Pi queries
 its authenticated model runtime and reports whether its actual credential uses
-subscription access. On work machines Pi's `google-vertex` provider is an
-employer route too: Pi keeps the project and location in its own credential
-store, and those rows count as included. Omp's OpenAI subscription provider (`openai-codex`) is
+subscription access. On work machines Pi's `aigw-gpt` provider, which reaches
+GPT and Gemini through the employer's AI gateway, is an employer route too, and
+its rows count as included. The `pi_ai_gateway` feature links that provider's
+`~/.pi/agent/models.json` from the work overlay. Omp's OpenAI subscription provider (`openai-codex`) is
 separated from its metered `openai` API provider.
 
 Omp's Anthropic subscription classification remains incomplete. Its model JSON
@@ -127,14 +128,15 @@ Claude. Existing provider configuration and credentials remain externally owned.
   and actual subscription classification. It reads cached catalogs with network
   refresh disabled and disables Pi telemetry. Its installed runtime supplies
   supported/default thinking. The generic Pi route is native-only, so its
-  candidates require compatible native delegation. The work `pi-vertex` route
+  candidates require compatible native delegation. The work `pi-gateway` route
   launches through `pi-acp`. The adapter passes Pi no model flags, so it starts
   `~/.agents/bin/pi-rpc` ([source](../../scripts/acpx/pi-rpc)), which adds the
   selected provider, model, and thinking level. `pi update --models` refreshes
-  the cached catalog that discovery reads. Launch first checks the Google
-  application-default login and refuses when it has expired or has under 30
-  minutes left, because the route would otherwise fail mid-run;
-  `gcloud auth application-default login` renews it.
+  the cached catalog that discovery reads. The gateway needs the corporate
+  network, and the provider gets its token from the gateway's token helper, so
+  launch first connects to the gateway host and runs the provider's token
+  command, discarding the token. It refuses off the network or when the
+  helper fails, which usually means `~/.claude/aigw-token --setup` is due.
 - Gemini introspects `gemini --acp` where available. Discovery disables telemetry
   and traces and requires usage statistics already disabled in user settings.
   The included route requires an `oauth-personal` login and clears API-key

@@ -292,12 +292,12 @@ final result, follow its [recovery procedure](references/harness-lanes.md#recove
   elsewhere subscription access is preferred.
 - Direct APIs, OpenRouter, and local providers use `omp acp` with an
   explicit provider and model. Pi discovery supports native children. On work
-  machines Pi's Vertex route also launches externally through `pi-acp`, with a
-  shim that pins the provider, model, and thinking level. That route refuses
-  to launch when the Google application-default login has expired or has
-  under 30 minutes left; ask the user to run
-  `gcloud auth application-default login`. Gemini uses `gemini --acp` when
-  compatible.
+  machines Pi's gateway route, for GPT and Gemini, also launches externally
+  through `pi-acp`, with a shim that pins the provider, model, and thinking
+  level. That route refuses to launch off the corporate network or when the
+  gateway's token helper fails; ask the user to connect, or to run
+  `~/.claude/aigw-token --setup` in a terminal. Gemini uses `gemini --acp`
+  when compatible.
 - Claude ACP sees user plugin skills only when
   `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` reaches its shell environment.
 - Local preference preserves the requested model family. A local open model

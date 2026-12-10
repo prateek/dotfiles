@@ -1,7 +1,8 @@
 # Routes describe provider contracts. agent_clis selects their owning agent.
 # Access marks included subscriptions/employer access, local inference, or paid APIs.
 # `employer = true` marks a route whose access the employer provides; a
-# personal login is rejected there.
+# personal login is rejected there. `feature` declares a route only where that
+# machines.toml feature is on.
 [acpx_harnesses.routes.local]
 agent = "omp"
 access = "local"
@@ -103,22 +104,23 @@ requires = ["pi", "node"]
 catalog = "pi"
 native_only = true
 
-# Pi holds the Vertex project and location in its own credential store, so the
-# route needs no provider environment.
-[acpx_harnesses.routes.pi-vertex]
+# Pi reaches GPT and Gemini only through DAYJOB's AI gateway, whose provider
+# the pi_ai_gateway feature links into ~/.pi/agent/models.json, so the route
+# follows that feature. The provider runs the gateway's token helper itself,
+# so the route needs no provider environment; launch checks that the gateway
+# is reachable and the helper returns a token.
+[acpx_harnesses.routes.pi-gateway]
 agent = "pi"
-machine = "work"
+feature = "pi_ai_gateway"
 employer = true
 harness = "pi"
 access = "provider"
-providers = ["google-vertex"]
-families = ["gemini", "neon", "argon", "carbon", "hydrogen"]
-requires = ["pi", "node", "pi-acp", "gcloud"]
+providers = ["aigw-gpt"]
+families = ["gpt", "gemini", "neon", "argon", "carbon", "hydrogen"]
+requires = ["pi", "node", "pi-acp"]
 catalog = "pi"
-credential_check = "google-adc"
+credential_check = "pi-gateway"
 env = { PI_TELEMETRY = "0" }
-# An ambient API key or credentials file would outrank the stored credential.
-unset_env = ["GOOGLE_CLOUD_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION"]
 
 [acpx_harnesses.routes.gemini]
 agent = "gemini"

@@ -113,6 +113,49 @@ class ChezmoiConfigTests(RepoTestCase):
             self.cat({"machine_type": "personal"}, ".gitconfig"),
         )
 
+    def test_pi_gateway_config_links_from_the_work_overlay_on_work_laptops_only(self):
+        overlay = {"repo": "git@github.com:dayjob/work.git", "subdir": "me/dotfiles"}
+        work = {"machine_type": "work", "work_overlay": overlay}
+        models = ".pi/agent/models.json"
+        extensions = [".pi/agent/extensions/anthropic-models.ts", ".pi/agent/extensions/no-bedrock.ts"]
+        targets = [models, *extensions]
+
+        def linked(data):
+            return [t for t in targets if t in self.managed(data)]
+
+        pi = self.home / ".local/share/dotfiles/work-overlay/me/dotfiles/pi"
+        (pi / "extensions").mkdir(parents=True)
+        for extension in extensions:
+            (pi / extension.removeprefix(".pi/agent/")).write_text("export default () => {};\n")
+        # Extensions take their endpoint from models.json, so none link without it.
+        self.assertEqual(linked(work), [])
+        (pi / "models.json").write_text("{}\n")
+        (pi / "extensions/no-bedrock.ts").unlink()
+        # Each link needs its own file, so the clone never yields a dangling link.
+        self.assertEqual(linked(work), targets[:2])
+        (pi / "extensions/no-bedrock.ts").write_text("export default () => {};\n")
+        self.assertEqual(linked(work), targets)
+        for target in targets:
+            self.assertEqual(self.cat(work, target).decode().strip(),
+                             str(pi / target.removeprefix(".pi/agent/")))
+        for data in ({"machine_type": "devbox", "work_overlay": overlay}, {"machine_type": "personal"},
+                     work | {"machines_local": {"pi_ai_gateway": False}}):
+            with self.subTest(data=data):
+                self.assertEqual(linked(data), [])
+
+    def test_pi_gateway_cleanup_removes_only_links_into_the_overlay_once_their_gate_is_off(self):
+        clone = self.home / ".local/share/dotfiles/work-overlay"
+        agent = self.home / ".pi/agent"
+        (agent / "extensions").mkdir(parents=True)
+        (agent / "models.json").symlink_to(clone / "me/dotfiles/pi/models.json")
+        (agent / "extensions/no-bedrock.ts").symlink_to(self.work / "own-extension.ts")
+        script = self.work / "cleanup.sh"
+        script.write_bytes(self.render("home/.chezmoiscripts/run_onchange_after_42-pi-gateway-links.sh.tmpl",
+                                       "personal"))
+        self.command(["bash", str(script)])
+        self.assertFalse((agent / "models.json").is_symlink())
+        self.assertTrue((agent / "extensions/no-bedrock.ts").is_symlink())
+
     def test_work_github_https_routes_only_the_work_org_over_https(self):
         def git_config(machine_type, repo="git@github.com:dayjob/work.git"):
             data = {"machine_type": machine_type, "work_overlay": {"repo": repo}}

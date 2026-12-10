@@ -524,7 +524,7 @@ class PluginReconcileTests(PackageTestCase):
         for name in ("script_lib.sh", "features.tmpl", "agents.tmpl", "agent-marketplace-tree-hash.tmpl",
                      "agent-claude-plugin-settings.json.tmpl", "agent-codex-plugin-config.toml.tmpl",
                      "claude-settings-managed.json.tmpl", "codex-config-managed.toml.tmpl",
-                     "cursor-cli-config-managed.json.tmpl", "work-overlay.tmpl"):
+                     "cursor-cli-config-managed.json.tmpl", "work-overlay.tmpl", "work-overlay-paths.tmpl"):
             shutil.copy2(ROOT / "home/.chezmoitemplates" / name, templates / name)
         for name in ("machines.toml", "agents.toml"):
             shutil.copy2(ROOT / "home/.chezmoidata" / name, self.policy.parent / name)

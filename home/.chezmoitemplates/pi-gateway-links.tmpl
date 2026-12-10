@@ -1,0 +1,30 @@
+{{- /*
+  pi-gateway-links.tmpl — which of Pi's AI-gateway links this machine gets, as
+  JSON:
+
+    {{- $pl := includeTemplate "pi-gateway-links.tmpl" . | fromJson -}}
+    {{- range $target := $pl.targets }} {{ hasKey $pl.links $target }} {{ end }}
+
+  `targets` lists every link target relative to the home directory; `links`
+  maps the enabled ones to their file in the work overlay's pi/ directory, and
+  `clone` is the overlay clone a stale link would point into. A link is enabled
+  when the pi_ai_gateway feature is on, the overlay is enabled, and the overlay
+  holds both models.json and that link's own file: the extensions take their
+  endpoint from models.json, so they never link without it.
+*/ -}}
+{{- $f := includeTemplate "features.tmpl" . | fromJson -}}
+{{- $wo := includeTemplate "work-overlay-paths.tmpl" . | fromJson -}}
+{{- $files := list "models.json" "extensions/anthropic-models.ts" "extensions/no-bedrock.ts" -}}
+{{- $models := joinPath $wo.pi "models.json" -}}
+{{- $on := and $f.pi_ai_gateway $wo.enabled (stat $models) -}}
+{{- $targets := list -}}
+{{- $links := dict -}}
+{{- range $file := $files -}}
+{{-   $target := printf ".pi/agent/%s" $file -}}
+{{-   $targets = append $targets $target -}}
+{{-   $source := joinPath $wo.pi $file -}}
+{{-   if and $on (stat $source) -}}
+{{-     $links = set $links $target $source -}}
+{{-   end -}}
+{{- end -}}
+{{- dict "clone" $wo.clone "targets" $targets "links" $links | toJson -}}

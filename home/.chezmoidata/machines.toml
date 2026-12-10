@@ -90,6 +90,11 @@ agent_assets_synced = false
 # launchd KeepAlive agent. The box name comes from DEVBOX_WS in ~/.devbox.local
 # at run time, so a rebuild needs no re-render.
 devbox_orca_tunnel = false
+# Point Pi at DAYJOB's AI gateway for Claude, GPT, and Gemini: link
+# ~/.pi/agent/models.json and the gateway's Pi extensions from the work
+# overlay's pi/ directory. Laptop only; the gateway needs the corporate network
+# and its token helper.
+pi_ai_gateway = false
 # Which Slack playbook ~/.agents/docs/slack.md renders. "agent-slack" is the
 # public one (home/.chezmoiassets/agent-slack-base.md): it drives the
 # agent-slack CLI with an imported desktop session. "overlay" takes the playbook
@@ -178,6 +183,7 @@ work_github_https = true
 direnv_trust_monorepo = true
 mcp_gateway_browser_hook = true
 devbox_orca_tunnel = true
+pi_ai_gateway = true
 
 # Linux devbox: a Cloud Workstation that work tooling provisions and
 # re-bootstraps. That tooling owns ~/.gitconfig, ~/.bashrc, and the Claude

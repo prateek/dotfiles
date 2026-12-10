@@ -4,7 +4,8 @@
 {{- range $id := $f.agent_clis -}}
 {{-   range $name, $route := $routes -}}
 {{-     $machine := dig "machine" "any" $route -}}
-{{-     if and (eq $route.agent $id) (or (eq $machine "any") (and (eq $machine "work") (eq $f.machine_type "work")) (and (eq $machine "non-work") (ne $f.machine_type "work"))) -}}
+{{-     $feature := dig "feature" "" $route -}}
+{{-     if and (eq $route.agent $id) (or (eq $machine "any") (and (eq $machine "work") (eq $f.machine_type "work")) (and (eq $machine "non-work") (ne $f.machine_type "work"))) (or (not $feature) (dig $feature false $f)) -}}
 {{-       $declared = append $declared $name -}}
 {{-     end -}}
 {{-   end -}}

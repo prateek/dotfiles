@@ -1,0 +1,23 @@
+{{- $pl := includeTemplate "pi-gateway-links.tmpl" . | fromJson -}}
+{{ template "script_lib.sh" . }}
+
+# .chezmoiignore stops managing a Pi gateway link once its gate turns off, but
+# chezmoi leaves the old symlink behind, pointing into the work overlay clone.
+# Remove such links here. Only a symlink into the clone is removed, so a file
+# the user put at the same path stays.
+#
+# enabled links: {{ $pl.links | keys | sortAlpha | join " " }}
+
+set -euo pipefail
+
+clone={{ $pl.clone | squote }}
+for target in{{ range $target := $pl.targets }}{{ if not (hasKey $pl.links $target) }} {{ $target | squote }}{{ end }}{{ end }}; do
+  path="$HOME/$target"
+  [ -L "$path" ] || continue
+  case "$(readlink "$path")" in
+    "$clone"/*)
+      rm -f "$path"
+      log "pi gateway: removed stale link $path"
+      ;;
+  esac
+done

@@ -1,5 +1,6 @@
 import json
 import os
+import socket
 from pathlib import Path
 import sys
 import time
@@ -23,8 +24,9 @@ class AcpxRoutingTests(RepoTestCase):
         (auth_dir / "auth.json").write_text('{"auth_mode":"chatgpt","tokens":{"fixture":"token"}}')
         self.env["CODEX_HOME"] = str(auth_dir)
 
-    def render_policy(self, machine="personal", agents=None):
-        data = {"machines_local": {"agent_clis": agents}} if agents is not None else None
+    def render_policy(self, machine="personal", agents=None, features=None):
+        local = dict(features or {}) | ({"agent_clis": agents} if agents is not None else {})
+        data = {"machines_local": local} if local else None
         policy = json.loads(self.render("home/dot_config/acpx/routing.json.tmpl", machine, data=data))
         policy["launcher"] = str(ROOT / "scripts/acpx/reconcile")
         self.policy.write_text(json.dumps(policy))
@@ -81,8 +83,11 @@ class AcpxRoutingTests(RepoTestCase):
         policy = self.render_policy(agents=["cursor-agent"])
         self.assertEqual(policy["declared"], ["cursor"])
         policy = self.render_policy("work")
-        self.assertEqual(policy["declared"], ["claude-work", "pi-vertex"])
+        self.assertEqual(policy["declared"], ["claude-work", "pi-gateway"])
         self.assertNotIn("cursor", self.render_policy("devbox")["declared"])
+        # The gateway route needs the provider that feature links in.
+        self.assertEqual(self.render_policy("work", features={"pi_ai_gateway": False})["declared"],
+                         ["claude-work"])
         for machine in ("personal", "homelab", "work", "devbox", "ci"):
             self.render_policy(machine)
 
@@ -209,30 +214,35 @@ class AcpxRoutingTests(RepoTestCase):
         self.assertIsNone(chosen["argv"])
         self.assertIn(b"native delegation only", self.cli("run", "agpt", expected_status=2).stderr)
 
-    def test_work_pi_route_counts_vertex_as_employer_access_and_launches_through_the_adapter(self):
+    def test_work_pi_route_counts_the_gateway_as_employer_access_and_launches_through_the_adapter(self):
         self.render_policy("work")
-        rows = [{"id": "gemini-4-neon", "provider": "google-vertex", "access": "paid",
+        rows = [{"id": "gemini-4-neon", "provider": "aigw-gpt", "access": "paid",
                  "default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]}]
-        lookalikes = [{"id": name, "provider": "google-vertex", "efforts": []}
+        lookalikes = [{"id": name, "provider": "aigw-gpt", "efforts": []}
                       for name in ("gemini-4-neonatal", "gemini-4-neon-preview")]
-        snap = self.refresh({"pi-vertex": {"models": rows + lookalikes}})
+        snap = self.refresh({"pi-gateway": {"models": rows + lookalikes}})
         self.assertEqual({row["id"] for row in snap["candidates"].values() if row["family"] == "neon"},
                          {"gemini-4-neon", "gemini-4-neon-preview"})
-        snap = self.refresh({"pi-vertex": {"models": rows}})
+        gpt = {"id": "gpt-6.1-sol", "provider": "aigw-gpt", "access": "paid",
+               "default_effort": "medium", "efforts": ["low", "medium", "high"]}
+        snap = self.refresh({"pi-gateway": {"models": rows + [gpt]}})
         self.assertEqual({(row["family"], row["access"]) for row in snap["candidates"].values()},
-                         {("gemini", "included"), ("neon", "included")})
-        self.decide(snap, {"gemini": (("pi-vertex", "gemini-4-neon"), None),
-                           "neon": (("pi-vertex", "gemini-4-neon"), None)})
+                         {("gemini", "included"), ("neon", "included"), ("gpt", "included")})
+        self.decide(snap, {"gemini": (("pi-gateway", "gemini-4-neon"), None),
+                           "neon": (("pi-gateway", "gemini-4-neon"), None),
+                           "gpt": (("pi-gateway", "gpt-6.1-sol"), None)})
         self.commit()
         chosen = json.loads(self.cli("show", "aneonx").stdout)
         self.assertEqual((chosen["model"], chosen["effective_effort"], chosen["native_only"]),
                          ("gemini-4-neon", "high", False))
         self.assertEqual(chosen["argv"], [
-            "env", "-u", "ACPX_PI_THINKING", "-u", "GCLOUD_PROJECT", "-u", "GOOGLE_APPLICATION_CREDENTIALS",
-            "-u", "GOOGLE_CLOUD_API_KEY", "-u", "GOOGLE_CLOUD_LOCATION", "-u", "GOOGLE_CLOUD_PROJECT",
-            "ACPX_PI_MODEL=gemini-4-neon", "ACPX_PI_PROVIDER=google-vertex",
+            "env", "-u", "ACPX_PI_THINKING",
+            "ACPX_PI_MODEL=gemini-4-neon", "ACPX_PI_PROVIDER=aigw-gpt",
             "ACPX_PI_THINKING=high", f"PI_ACP_PI_COMMAND={ROOT / 'scripts/acpx/pi-rpc'}", "PI_TELEMETRY=0", "pi-acp",
         ])
+        chosen = json.loads(self.cli("show", "agpt").stdout)
+        self.assertEqual((chosen["route"], chosen["model"]), ("pi-gateway", "gpt-6.1-sol"))
+        self.assertIn("ACPX_PI_PROVIDER=aigw-gpt", chosen["argv"])
         self.assertEqual(json.loads(self.cli("show", "agemini").stdout)["effective_effort"], "medium")
         self.assertIn(b"exceeds supported maximum", self.cli("show", "aneonxxx", expected_status=2).stderr)
         self.render_policy(agents=["pi"])
@@ -249,58 +259,56 @@ print(' '.join(sys.argv[1:]))
 print(sorted(key for key in os.environ if key.startswith('ACPX_PI_') or key == 'PI_ACP_PI_COMMAND'))
 """)
         shim = str(ROOT / "scripts/acpx/pi-rpc")
-        selected = {"ACPX_PI_PROVIDER": "google-vertex", "ACPX_PI_MODEL": "gemini-4-neon", "PI_ACP_PI_COMMAND": shim}
+        selected = {"ACPX_PI_PROVIDER": "aigw-gpt", "ACPX_PI_MODEL": "gemini-4-neon", "PI_ACP_PI_COMMAND": shim}
         result = self.command([shim, "--mode", "rpc", "--model", "other"], env=env | selected | {"ACPX_PI_THINKING": "high"})
-        self.assertEqual(result.stdout, b"--mode rpc --model other --provider google-vertex --model gemini-4-neon"
+        self.assertEqual(result.stdout, b"--mode rpc --model other --provider aigw-gpt --model gemini-4-neon"
                                         b" --thinking high\n[]\n")
         result = self.command([shim, "--mode", "rpc"], env=env | selected)
-        self.assertEqual(result.stdout, b"--mode rpc --provider google-vertex --model gemini-4-neon\n[]\n")
+        self.assertEqual(result.stdout, b"--mode rpc --provider aigw-gpt --model gemini-4-neon\n[]\n")
         result = self.command([shim, "--mode", "rpc"], env=env, expected_status=2)
         self.assertIn(b"pi-rpc: ACPX_PI_PROVIDER and ACPX_PI_MODEL are required", result.stderr)
         self.assertEqual(result.stdout, b"")
 
-    def test_pi_vertex_launch_requires_a_google_login_with_time_left(self):
+    def test_pi_gateway_launch_requires_a_reachable_gateway_and_a_token(self):
         self.render_policy("work")
-        snap = self.refresh({"pi-vertex": {"models": [
-            {"id": "gemini-4-neon", "provider": "google-vertex", "default_effort": "medium", "efforts": ["medium", "high"]}]}})
-        self.decide(snap, {"neon": (("pi-vertex", "gemini-4-neon"), None)})
+        snap = self.refresh({"pi-gateway": {"models": [
+            {"id": "gemini-4-neon", "provider": "aigw-gpt", "default_effort": "medium", "efforts": ["medium", "high"]}]}})
+        self.decide(snap, {"neon": (("pi-gateway", "gemini-4-neon"), None)})
         self.commit()
-        env = self.fake_binary("pi-acp", "print('launched')\n") | self.fake_binary("gcloud", """import os, sys
-from datetime import datetime, timedelta, timezone
-assert sys.argv[1:] == ['auth', 'application-default', 'print-access-token', '--format=value(expiry.datetime)'], sys.argv
-assert 'GOOGLE_APPLICATION_CREDENTIALS' not in os.environ, 'the check must see the credentials Pi will use'
-state = os.environ['ADC']
-if state == 'expired':
-    sys.stderr.write('ERROR: Reauthentication failed. invalid_rapt\\n')
-    sys.exit(1)
-if state == 'offline':
-    sys.stderr.write('ERROR: (gcloud.auth) There was a problem refreshing your credentials\\nTransportError: proxy refused\\n')
-    sys.exit(1)
-if state == 'unreadable':
-    print('not a timestamp')
-    sys.exit(0)
-left = {'fresh': 3600, 'closing': 600}[state]
-print((datetime.now(timezone.utc) + timedelta(seconds=left)).replace(tzinfo=None).isoformat(sep=' '))
-""") | {"GOOGLE_APPLICATION_CREDENTIALS": "/ambient/service-account.json"}
-        self.assertEqual(self.cli("run", "aneon", env=env | {"ADC": "fresh"}).stdout, b"launched\n")
-        result = self.cli("run", "aneon", env=env | {"ADC": "unreadable"})
+        env = self.fake_binary("pi-acp", "print('launched')\n")
+        models = self.home / ".pi/agent/models.json"
+        models.parent.mkdir(parents=True)
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        port = listener.getsockname()[1]
+
+        def provider(api_key, port=port):
+            models.write_text(json.dumps({"providers": {"aigw-gpt": {
+                "baseUrl": f"https://127.0.0.1:{port}/v1", "apiKey": api_key}}}))
+
+        result = self.cli("run", "aneon", env=env, expected_status=2)
+        self.assertIn(b"cannot read Pi's gateway providers", result.stderr)
+        provider("!printf secret-gateway-token")
+        result = self.cli("run", "aneon", env=env)
         self.assertEqual(result.stdout, b"launched\n")
-        self.assertIn(b"could not read the Google login's expiry", result.stderr)
-        for state, message in (("closing", rb"login expires in \d+ minutes"), ("expired", rb"need reauthentication")):
-            with self.subTest(state=state):
-                result = self.cli("run", "aneon", env=env | {"ADC": state}, expected_status=2)
-                self.assertRegex(result.stderr, message)
-                self.assertIn(b"gcloud auth application-default login", result.stderr)
-                self.assertEqual(result.stdout, b"")
-        result = self.cli("run", "aneon", env=env | {"ADC": "offline"}, expected_status=2)
-        self.assertIn(b"TransportError: proxy refused", result.stderr)
-        self.assertNotIn(b"need reauthentication", result.stderr)
+        self.assertNotIn(b"secret-gateway-token", result.stderr)
+        provider("!echo 'AI Gateway login needed. Run in a terminal: aigw-token --setup' >&2; exit 1")
+        result = self.cli("run", "aneon", env=env, expected_status=2)
+        self.assertIn(b"gateway token command failed: AI Gateway login needed", result.stderr)
+        self.assertEqual(result.stdout, b"")
+        closed = socket.create_server(("127.0.0.1", 0))
+        closed_port = closed.getsockname()[1]
+        closed.close()
+        provider("!printf secret-gateway-token", port=closed_port)
+        result = self.cli("run", "aneon", env=env, expected_status=2)
+        self.assertIn(b"AI gateway 127.0.0.1 is unreachable", result.stderr)
+        self.assertIn(b"corporate network", result.stderr)
         self.assertEqual(result.stdout, b"")
 
     def test_family_without_a_previous_shortcut_needs_only_a_current_choice(self):
         self.render_policy("work")
-        snap = self.refresh({"pi-vertex": {"models": [
-            {"id": "gemini-4-neon", "provider": "google-vertex", "default_effort": "medium", "efforts": ["medium", "high"]}]}})
+        snap = self.refresh({"pi-gateway": {"models": [
+            {"id": "gemini-4-neon", "provider": "aigw-gpt", "default_effort": "medium", "efforts": ["medium", "high"]}]}})
         keys = {row["family"]: key for key, row in snap["candidates"].items()}
         choice = {"reason": "The only model of that name.", "sources": ["catalog descriptions"]}
         self.selection.write_text(json.dumps({"snapshot_id": snap["snapshot_id"],
@@ -628,7 +636,8 @@ export class ModelRuntime {
     return { getAvailableSnapshot: () => [
       {id: 'gpt-6-astra', provider: 'openai-codex', name: 'Frontier'},
       {id: 'gpt-7-astra', provider: 'openrouter', name: 'API frontier'},
-      ...(process.env.GOOGLE_CLOUD_API_KEY ? [] : [{id: 'gemini-4-neon', provider: 'google-vertex', name: 'Neon'}])],
+      {id: 'gemini-4-neon', provider: 'aigw-gpt', name: 'Gemini 4 Neon'},
+      {id: 'gemini-4-neon', provider: 'google-vertex', name: 'Neon'}],
       isUsingSubscription: (provider) => provider === 'openai-codex' };
   }
 }
@@ -651,14 +660,12 @@ export const clampThinkingLevel = (model, level) => level;
         self.assertEqual([(r["id"], r["access"], r["default_effort"]) for r in rows],
                          [("gpt-6-astra", "included", "high")])
         self.render_policy("work", agents=["pi"])
-        for required in ("pi-acp", "gcloud"):
-            (binary.parent / required).write_text("#!/bin/sh\nexit 1\n")
-            (binary.parent / required).chmod(0o700)
-        result = self.cli("refresh", env={"PATH": str(binary.parent) + os.pathsep + self.env["PATH"],
-                                          "GOOGLE_CLOUD_API_KEY": "personal-key"})
+        (binary.parent / "pi-acp").write_text("#!/bin/sh\nexit 1\n")
+        (binary.parent / "pi-acp").chmod(0o700)
+        result = self.cli("refresh", env={"PATH": str(binary.parent) + os.pathsep + self.env["PATH"]})
         rows = json.loads(result.stdout)["candidates"].values()
         self.assertEqual({(r["route"], r["provider"], r["id"], r["access"]) for r in rows},
-                         {("pi-vertex", "google-vertex", "gemini-4-neon", "included")})
+                         {("pi-gateway", "aigw-gpt", "gemini-4-neon", "included")})
 
     def test_gemini_discovery_requires_included_auth_and_disables_reporting(self):
         self.render_policy(agents=["gemini"])
