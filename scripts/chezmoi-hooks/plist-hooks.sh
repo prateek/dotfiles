@@ -35,10 +35,33 @@ contains() {
   return 1
 }
 
-# True when this apply's shell lives in an Orca pane; quitting Orca from
-# there would end the apply itself.
+# Returns 0 when an ancestor of this apply is Orca or its terminal host, 1 when
+# the chain reaches launchd without one, and 2 when ps can't read the chain
+# (reason in orca_ancestry_unknown). Quitting Orca from inside it would end the
+# apply. Environment is no evidence: an app that `open` launches from an Orca
+# pane inherits the pane's ORCA_* and TERM_PROGRAM but descends from launchd.
+# ps reports comm as argv[0], which Orca sets to the full executable path.
 inside_orca() {
-  [[ "${TERM_PROGRAM:-}" == Orca || -n "${ORCA_AGENT_PANE:-}" || -n "${ORCA_WORKTREE_ID:-}" ]]
+  local pid=$$ depth out ppid comm
+  for (( depth = 0; depth < 64; depth++ )); do
+    if ! out="$(/bin/ps -o ppid=,comm= -p "$pid" 2>/dev/null)" || [[ -z "$out" ]]; then
+      orca_ancestry_unknown="ps could not read process $pid"
+      return 2
+    fi
+    read -r ppid comm <<<"$out"
+    case "$comm" in
+      */Orca.app/Contents/*|*"/Library/Application Support/orca/daemon-host/"*"/Orca Agents.app/Contents/"*)
+        return 0 ;;
+    esac
+    if [[ ! "$ppid" =~ ^[0-9]+$ ]]; then
+      orca_ancestry_unknown="ps gave no parent for process $pid"
+      return 2
+    fi
+    (( ppid > 1 )) || return 1
+    pid="$ppid"
+  done
+  orca_ancestry_unknown="its process chain is more than 64 deep"
+  return 2
 }
 
 # Orca keeps its settings in a SQLite store that run_after_47-orca-settings
@@ -148,12 +171,22 @@ pre)
   # window, outside Orca and outside whatever script hit this guard.
   helper="${CHEZMOI_DEST_DIR:-$HOME}/.local/bin/chezmoi-apply.command"
 
-  # Orca stays open when the apply runs inside it: run_after_47-orca-settings
+  # Orca stays open when the apply runs inside it, or might: run_after_47-orca-settings
   # then skips with a warning, and the hint below is how to finish the job.
-  if contains com.stablyai.orca "${running[@]}" && inside_orca; then
-    printf 'plist-hooks: Orca settings changed, but this apply is running inside Orca, so Orca\n' >&2
-    printf 'stays open and its settings step will skip. To apply with Orca closed, run the\n' >&2
-    printf 'apply from outside Orca (Terminal.app opens it):\n' >&2
+  orca_ancestry=1
+  if contains com.stablyai.orca "${running[@]}"; then
+    orca_ancestry=0
+    inside_orca || orca_ancestry=$?
+  fi
+  if (( orca_ancestry != 1 )); then
+    if (( orca_ancestry == 0 )); then
+      printf 'plist-hooks: Orca settings changed, but this apply is running inside Orca.\n' >&2
+    else
+      printf "plist-hooks: Orca settings changed, but this apply can't rule out running inside\n" >&2
+      printf 'Orca: %s.\n' "$orca_ancestry_unknown" >&2
+    fi
+    printf 'Orca stays open and its settings step will skip. To apply with Orca closed, run\n' >&2
+    printf 'the apply from outside Orca (Terminal.app opens it):\n' >&2
     printf '  open %s\n' "$helper" >&2
     printf '  file://%s\n\n' "$helper" >&2
     kept=()

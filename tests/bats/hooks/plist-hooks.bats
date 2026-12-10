@@ -178,7 +178,7 @@ STUB
   orca_source 1
   pending_apps com.example.foo
   printf 'com.example.foo\ncom.stablyai.orca\n' > "$FIXTURE/running"
-  export TERM_PROGRAM=Orca
+  orca_pane_ancestry
   hook_dialogue ''
   assert_success
   assert_equal "$(grep '^quit ' "$events")" 'quit com.example.foo'
@@ -190,13 +190,52 @@ STUB
 @test "inside Orca with only Orca pending the pre-hook proceeds noninteractively with the hint" {
   orca_source 1
   printf 'com.stablyai.orca\n' > "$FIXTURE/running"
-  export ORCA_AGENT_PANE=pane-1
+  # An agent's shell under Orca's provider wrapper, itself under the terminal host.
+  ancestry '100001 100002 /bin/zsh' '100002 100003 /Users/me/.local/bin/claude' \
+    '100003 100004 /Applications/Orca.app/Contents/MacOS/orca-provider-exec' '100004 1 /sbin/launchd-stand-in'
   run -0 bash "$hook" pre
   assert_success
   assert_output --partial 'running inside Orca'
   assert_output --regexp 'open .*/\.local/bin/chezmoi-apply\.command'
   ! grep -q '^quit ' "$events"
   assert_equal "$(cat "$pending")" com.stablyai.orca
+}
+
+@test "outside Orca the pre-hook quits Orca even when the shell inherited Orca's environment" {
+  orca_source 1
+  printf 'com.stablyai.orca\n' > "$FIXTURE/running"
+  local inherited
+  for inherited in no yes; do
+    rm -f "$FIXTURE/quit.com.stablyai.orca" "$pending" "$quit_list"
+    : > "$events"
+    if [[ "$inherited" == yes ]]; then
+      # Terminal.app launched by `open` from an Orca pane carries the pane's
+      # environment, and a path that merely mentions orca is not Orca.
+      export TERM_PROGRAM=Orca ORCA_AGENT_PANE=pane-1 ORCA_WORKTREE_ID=wt-1
+      ancestry '100001 100002 -zsh' '100002 100003 /Users/me/code/orca/bin/login' \
+        '100003 1 /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal'
+    else
+      unset TERM_PROGRAM ORCA_AGENT_PANE ORCA_WORKTREE_ID
+      terminal_ancestry
+    fi
+    hook_dialogue ''
+    assert_success
+    assert_equal "$(grep '^quit ' "$events")" 'quit com.stablyai.orca'
+    assert_equal "$(cat "$quit_list")" com.stablyai.orca
+    run -1 grep -q 'inside' "$FIXTURE/transcript"
+  done
+}
+
+@test "an unreadable process chain keeps Orca open and says why" {
+  orca_source 1
+  printf 'com.stablyai.orca\n' > "$FIXTURE/running"
+  ancestry '100001 100002 /bin/zsh' '100002 1 <gone>'
+  run -0 bash "$hook" pre
+  assert_success
+  assert_output --partial "can't rule out running inside"
+  assert_output --partial 'ps could not read process 100002'
+  assert_output --regexp 'open .*/\.local/bin/chezmoi-apply\.command'
+  ! grep -q '^quit ' "$events"
 }
 
 @test "noninteractive refusal points scripts at the Terminal helper" {

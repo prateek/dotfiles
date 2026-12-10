@@ -99,13 +99,19 @@ These templates read the layered machine facts without computing file targets
 or running modifiers. The mount is ready before the plist guard's recursive
 `chezmoi status` and the parent apply's target computation.
 
-The guard never quits Orca when the apply itself runs inside an Orca pane
-(`TERM_PROGRAM=Orca` or an `ORCA_*` pane variable), since that would end the
-shell running the apply. Orca stays open, `run_after_47-orca-settings` skips
-with a warning, and the guard prints `open ~/.local/bin/chezmoi-apply.command`:
-a managed helper that macOS opens in Terminal.app, so the apply runs outside
-Orca with a real TTY for prompts and sudo. The same hint appears when the
-guard refuses a non-interactive apply.
+The guard never quits Orca when the apply itself runs inside an Orca pane,
+since that would end the shell running the apply. It decides from process
+ancestry: the apply is inside Orca when a parent process runs from
+`Orca.app` or from Orca's terminal host (`Orca Agents.app` under
+`~/Library/Application Support/orca/daemon-host/`). Environment variables
+don't decide it, because an app that `open` launches from an Orca pane, such
+as Terminal.app, inherits the pane's `ORCA_*` and `TERM_PROGRAM` while
+descending from launchd. When `ps` can't read the chain, the guard treats the
+apply as inside Orca and names the reason. Orca stays open,
+`run_after_47-orca-settings` skips with a warning, and the guard prints
+`open ~/.local/bin/chezmoi-apply.command`: a managed helper that macOS opens in
+Terminal.app, so the apply runs outside Orca with a real TTY for prompts and
+sudo. The same hint appears when the guard refuses a non-interactive apply.
 
 The mount template lives in `.chezmoitemplates/host-mounts.sh.tmpl`; it is
 not a source script. The pre-hook runs on every apply without leaving a
