@@ -1,0 +1,37 @@
+{{- /*
+  externals.toml.tmpl — the git-repo externals, as .chezmoiexternal TOML.
+  .chezmoiexternal.toml.tmpl renders it, and run_before_06-refresh-externals
+  reads it with fromToml.
+
+  chezmoi only clones these: with no refreshPeriod it never pulls an existing
+  checkout on a plain apply. The before-script pulls every one of them on every
+  apply instead, for two reasons chezmoi's own refresh cannot meet:
+
+  - A failed `git pull` from chezmoi aborts the whole apply, so a refresh
+    period short enough to check every run would fail every offline apply.
+    The script warns and the apply goes on with the checkout it has.
+  - chezmoi renders file templates in target-path order, and the Claude,
+    Codex, and Cursor configs sort before .local/share, so they would read the
+    overlay as it was before chezmoi's own pull. The before-script runs ahead
+    of every target.
+
+  `chezmoi apply --refresh-externals` still makes chezmoi pull them itself.
+*/ -}}
+[".local/share/zinit/zinit.git"]
+type = "git-repo"
+url = "https://github.com/zdharma-continuum/zinit.git"
+{{- $wo := includeTemplate "work-overlay.tmpl" . | fromJson }}
+{{- if $wo.enabled }}
+{{/* Work overlay: employer-specific docs and agent plugins, composed in by
+     run_onchange_after_37-agent-slack-doc and registered as a second plugin
+     marketplace by run_onchange_after_39-agent-work-overlay. The repo is a
+     large shared work repo, so clone only the tip of the overlay's branch,
+     sparse; run_after_36a-work-overlay-sparse narrows the checkout to the
+     overlay directory.
+     See docs/adr/0039-work-overlay-in-work-repo.md. */}}
+[{{ $wo.clone | trimPrefix (printf "%s/" .chezmoi.homeDir) | quote }}]
+type = "git-repo"
+url = {{ $wo.repo | quote }}
+clone.args = ["--depth", "1", "--single-branch", "--filter=blob:none", "--sparse"{{ with $wo.ref }}, "--branch", {{ . | quote }}{{ end }}]
+pull.args = ["--ff-only"]
+{{- end }}

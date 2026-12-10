@@ -6,7 +6,10 @@
 # Remove such links here. Only a symlink into the clone is removed, so a file
 # the user put at the same path stays.
 #
-# enabled links: {{ $pl.links | keys | sortAlpha | join " " }}
+# An enabled link is managed whether or not the overlay holds its file yet, so
+# one apply both refreshes the overlay and links it. Runs every apply, after
+# run_after_36a has narrowed the sparse checkout, to warn about a link the
+# overlay leaves dangling.
 
 set -euo pipefail
 
@@ -20,4 +23,11 @@ for target in{{ range $target := $pl.targets }}{{ if not (hasKey $pl.links $targ
       log "pi gateway: removed stale link $path"
       ;;
   esac
+done
+
+for target in{{ range $target := $pl.targets }}{{ if hasKey $pl.links $target }} {{ $target | squote }}{{ end }}{{ end }}; do
+  path="$HOME/$target"
+  if [ -L "$path" ] && [ ! -e "$path" ]; then
+    warn "pi gateway: $path points at $(readlink "$path"), which the work overlay does not hold; pi will not load it."
+  fi
 done

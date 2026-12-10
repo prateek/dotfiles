@@ -424,7 +424,7 @@ def git_plan(plan, ctx, action, names, latest, version, group, rows):
         apply_target(plan, ctx, ctx.config / 'zsh/zinit-init.zsh')
         return
     if plan.manager == 'externals' and action in ('pin', 'unpin'):
-        raise Problem('external refs belong to .chezmoiexternal.toml.tmpl; edit its checkout/pull policy before changing the checkout')
+        raise Problem('external refs belong to .chezmoitemplates/externals.toml.tmpl; edit its checkout/pull policy before changing the checkout')
     if action == 'install' and plan.manager == 'externals':
         plan.command('chezmoi', '-S', ctx.source, 'apply', '--refresh-externals', '--exclude=scripts', *[ctx.home / n for n in names])
         return

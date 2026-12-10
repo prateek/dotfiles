@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Dotfiles source-state architecture and validation entrypoints."
 created: 2026-04-27
-updated: 2026-10-17
+updated: 2026-12-10
 related:
   - ../index.md
   - ../adr/0006-chezmoi-migration-prototype.md
@@ -99,10 +99,27 @@ Scripts must be idempotent. A rerun should converge or report a clear blocker.
   prerequisite is missing, it stops or warns with the exact manual step (the
   apply preflight's keychain command, `launchctl bootstrap gui/$(id -u)
   <plist>`), never a guess.
-- A dependency that is only a repository comes in through
-  `home/.chezmoiexternal.toml.tmpl`, not a script's `git clone`. zinit is
-  acquired that way as a `git-repo` external with `refreshPeriod = "168h"`;
-  without a refresh period chezmoi leaves an existing checkout alone.
+- A dependency that is only a repository comes in as a `git-repo` external
+  declared in `home/.chezmoitemplates/externals.toml.tmpl`, which
+  `home/.chezmoiexternal.toml.tmpl` renders, not through a script's
+  `git clone`. zinit and the work overlay arrive that way. chezmoi only
+  clones them; `run_before_06-refresh-externals` pulls each one at the start
+  of every apply. A plain `chezmoi apply` therefore checks every external for
+  updates, and every target rendered later in the same run sees the pulled
+  checkout.
+- A failed pull warns, names the external and the commit the apply keeps, and
+  lets the apply finish: offline or off VPN you get a complete apply against
+  the checkout already on disk, and the next online apply picks up the
+  update. chezmoi's own refresh is not used because a failed `git pull`
+  there aborts the whole apply, and because chezmoi applies targets in path
+  order, so `~/.claude`, `~/.codex`, and `~/.cursor` would render from the
+  overlay as it was before the pull.
+- Anything read at template time from an external stays out of
+  `.chezmoiignore`, `.chezmoiexternal`, and `.chezmoidata`. chezmoi renders
+  those once, before any script or external runs, so a gate on an external's
+  files lags one apply behind. Gate on the feature, and have an after-script
+  warn about what the checkout lacks, as `run_after_42-pi-gateway-links` does
+  for Pi's gateway links.
 
 ## Packages And Tools
 

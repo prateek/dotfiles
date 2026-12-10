@@ -1,4 +1,5 @@
 import json
+import shutil
 import tomllib
 
 from tests.support.python import ROOT, RepoTestCase, declared_os
@@ -116,24 +117,15 @@ class ChezmoiConfigTests(RepoTestCase):
     def test_pi_gateway_config_links_from_the_work_overlay_on_work_laptops_only(self):
         overlay = {"repo": "git@github.com:dayjob/work.git", "subdir": "me/dotfiles"}
         work = {"machine_type": "work", "work_overlay": overlay}
-        models = ".pi/agent/models.json"
-        extensions = [".pi/agent/extensions/anthropic-models.ts", ".pi/agent/extensions/no-bedrock.ts"]
-        targets = [models, *extensions]
+        targets = [".pi/agent/models.json", ".pi/agent/extensions/anthropic-models.ts",
+                   ".pi/agent/extensions/no-bedrock.ts"]
 
         def linked(data):
             return [t for t in targets if t in self.managed(data)]
 
+        # The gate never looks at the clone, which .chezmoiignore would see
+        # before the apply refreshes it: here there is no clone at all.
         pi = self.home / ".local/share/dotfiles/work-overlay/me/dotfiles/pi"
-        (pi / "extensions").mkdir(parents=True)
-        for extension in extensions:
-            (pi / extension.removeprefix(".pi/agent/")).write_text("export default () => {};\n")
-        # Extensions take their endpoint from models.json, so none link without it.
-        self.assertEqual(linked(work), [])
-        (pi / "models.json").write_text("{}\n")
-        (pi / "extensions/no-bedrock.ts").unlink()
-        # Each link needs its own file, so the clone never yields a dangling link.
-        self.assertEqual(linked(work), targets[:2])
-        (pi / "extensions/no-bedrock.ts").write_text("export default () => {};\n")
         self.assertEqual(linked(work), targets)
         for target in targets:
             self.assertEqual(self.cat(work, target).decode().strip(),
@@ -143,6 +135,106 @@ class ChezmoiConfigTests(RepoTestCase):
             with self.subTest(data=data):
                 self.assertEqual(linked(data), [])
 
+    def git(self, *args, cwd):
+        return self.command(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                             "-c", "init.defaultBranch=main", *args], cwd=cwd).stdout.decode().strip()
+
+    def commit(self, repo, files):
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-qm", "update", cwd=repo)
+        return self.git("rev-parse", "HEAD", cwd=repo)
+
+    def test_one_plain_apply_refreshes_the_work_overlay_and_links_pi_to_it(self):
+        # A source tree holding the real externals, ignore rules, templates, and
+        # the scripts around them, so a plain `chezmoi apply` runs them in
+        # chezmoi's own order without every other script in the repo.
+        source = self.work / "source"
+        for name in (".chezmoiignore", ".chezmoiexternal.toml.tmpl"):
+            (source / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / "home" / name, source / name)
+        for name in (".chezmoitemplates", ".chezmoidata", "dot_pi/agent/extensions"):
+            shutil.copytree(ROOT / "home" / name, source / name)
+        shutil.copy(ROOT / "home/dot_pi/agent/symlink_models.json.tmpl", source / "dot_pi/agent")
+        (source / ".chezmoiscripts").mkdir()
+        for name in ("run_before_06-refresh-externals.sh.tmpl", "run_after_36a-work-overlay-sparse.sh.tmpl",
+                     "run_after_42-pi-gateway-links.sh.tmpl"):
+            shutil.copy(ROOT / "home/.chezmoiscripts" / name, source / ".chezmoiscripts" / name)
+
+        upstream = self.work / "upstream"
+        upstream.mkdir()
+        self.git("init", "-q", cwd=upstream)
+        self.git("config", "uploadpack.allowFilter", "true", cwd=upstream)
+        self.commit(upstream, {"me/dotfiles/README.md": "overlay\n", "elsewhere/big.txt": "not mine\n"})
+        # zinit is the other external; a local clone keeps its refresh offline.
+        zinit = self.home / ".local/share/zinit/zinit.git"
+        zinit.parent.mkdir(parents=True)
+        self.git("clone", "-q", str(upstream), str(zinit), cwd=self.work)
+
+        self.config.write_text(
+            "[data]\nmachine_type = \"work\"\n[data.work_overlay]\n"
+            f"repo = \"file://{upstream}\"\nref = \"main\"\nsubdir = \"me/dotfiles\"\n"
+        )
+
+        def apply(*, expected_status=0):
+            return self.command([
+                "chezmoi", "--source", str(source), "--config", str(self.config),
+                "--destination", str(self.home), "--cache", str(self.work / "cache"),
+                "--persistent-state", str(self.work / "state.boltdb"), "--no-tty",
+                "--override-data", json.dumps({"chezmoi": {"os": "darwin", "hostname": "dotfiles-test-host"}}),
+                "apply",
+            ], expected_status=expected_status)
+
+        clone = self.home / ".local/share/dotfiles/work-overlay"
+        pi = clone / "me/dotfiles/pi"
+        links = {self.home / ".pi/agent" / name: pi / name
+                 for name in ("models.json", "extensions/anthropic-models.ts", "extensions/no-bedrock.ts")}
+
+        # The first apply clones an overlay that has no pi/ yet: the links are
+        # managed anyway, and the apply says they dangle.
+        first = apply()
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=clone), self.git("rev-parse", "HEAD", cwd=upstream))
+        self.assertFalse((clone / "elsewhere").exists())
+        self.assertEqual({path.readlink() for path in links}, set(links.values()))
+        self.assertIn(b"which the work overlay does not hold", first.stderr)
+
+        head = self.commit(upstream, {
+            "me/dotfiles/pi/models.json": "{}\n",
+            "me/dotfiles/pi/extensions/anthropic-models.ts": "export default () => {};\n",
+            "me/dotfiles/pi/extensions/no-bedrock.ts": "export default () => {};\n",
+        })
+
+        # One plain apply pulls the stale overlay and leaves every link resolving.
+        second = apply()
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=clone), head)
+        for path, target in links.items():
+            with self.subTest(path=path):
+                self.assertEqual(path.readlink(), target)
+                self.assertTrue(path.resolve().is_file())
+        self.assertNotIn(b"does not hold", second.stderr)
+
+        # The next apply has nothing left to do.
+        status = self.command([
+            "chezmoi", "--source", str(source), "--config", str(self.config),
+            "--destination", str(self.home), "--persistent-state", str(self.work / "state.boltdb"),
+            "--cache", str(self.work / "cache"), "--no-tty", "status", "--exclude=scripts",
+        ])
+        self.assertEqual(status.stdout, b"")
+        third = apply()
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=clone), head)
+        self.assertNotIn(b"updated", third.stdout)
+        self.assertEqual(third.stderr, b"")
+
+        # An unreachable overlay warns and the apply still finishes.
+        self.commit(upstream, {"me/dotfiles/pi/models.json": "{\"newer\": true}\n"})
+        upstream.rename(self.work / "upstream-gone")
+        offline = apply()
+        self.assertIn(b"work-overlay: could not pull", offline.stderr)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=clone), head)
+        self.assertTrue(all(path.resolve().is_file() for path in links))
+
     def test_pi_gateway_cleanup_removes_only_links_into_the_overlay_once_their_gate_is_off(self):
         clone = self.home / ".local/share/dotfiles/work-overlay"
         agent = self.home / ".pi/agent"
@@ -150,7 +242,7 @@ class ChezmoiConfigTests(RepoTestCase):
         (agent / "models.json").symlink_to(clone / "me/dotfiles/pi/models.json")
         (agent / "extensions/no-bedrock.ts").symlink_to(self.work / "own-extension.ts")
         script = self.work / "cleanup.sh"
-        script.write_bytes(self.render("home/.chezmoiscripts/run_onchange_after_42-pi-gateway-links.sh.tmpl",
+        script.write_bytes(self.render("home/.chezmoiscripts/run_after_42-pi-gateway-links.sh.tmpl",
                                        "personal"))
         self.command(["bash", str(script)])
         self.assertFalse((agent / "models.json").is_symlink())

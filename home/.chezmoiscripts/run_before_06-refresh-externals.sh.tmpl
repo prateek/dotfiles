@@ -1,0 +1,48 @@
+{{- $externals := includeTemplate "externals.toml.tmpl" . | fromToml -}}
+{{ template "script_lib.sh" . }}
+
+# Pull every git-repo external before chezmoi writes any target, so a plain
+# apply checks each for updates and every template rendered after this script
+# sees the refreshed checkout. A pull that fails (offline, off VPN, diverged)
+# only warns: the apply goes on with the checkout already on disk. chezmoi
+# clones a missing external itself later in this apply. See
+# .chezmoitemplates/externals.toml.tmpl for why chezmoi does not pull them.
+
+failed=0
+
+refresh() {
+  local name="$1" dir="$2"
+  shift 2
+  if [ ! -d "$dir/.git" ]; then
+    log "$name: not cloned yet; chezmoi clones it in this apply."
+    return 0
+  fi
+  local before after output
+  before="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)"
+  # No credential prompts, and give up on a stalled transfer, so a bad network
+  # costs seconds rather than hanging the apply.
+  if output="$(GIT_TERMINAL_PROMPT=0 git -C "$dir" \
+      -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 \
+      pull --quiet "$@" 2>&1)"; then
+    after="$(git -C "$dir" rev-parse --short HEAD 2>/dev/null || true)"
+    if [ "$before" != "$after" ]; then
+      log "$name: updated $before -> $after."
+    fi
+  else
+    failed=1
+    warn "$name: could not pull $dir, so this apply uses its checkout at $before ($(git -C "$dir" log -1 --format=%cs 2>/dev/null || echo 'unknown date')). git said: $(printf '%s' "$output" | tail -n 3 | tr '\n' ' ')"
+  fi
+}
+
+have git || { warn "git not found; skipping the external refresh."; exit 0; }
+{{- range $path := keys $externals | sortAlpha }}
+{{-   $external := get $externals $path }}
+{{-   if eq $external.type "git-repo" }}
+refresh {{ base $path | trimSuffix ".git" | squote }} {{ joinPath $.chezmoi.destDir $path | squote }}{{ range dig "pull" "args" list $external }} {{ . | squote }}{{ end }}
+{{-   end }}
+{{- end }}
+
+if [ "$failed" -ne 0 ]; then
+  warn "rerun chezmoi apply once the network is back to pick up those updates."
+fi
+exit 0

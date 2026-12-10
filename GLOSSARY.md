@@ -52,7 +52,7 @@ Committed payloads that templates and modify scripts include byte for byte, neve
 Chezmoi-owned side effects that run as part of apply: idempotent setup, ordered by numeric prefix, gated by once or onchange attributes.
 
 **`.chezmoiexternal`**:
-Chezmoi-owned acquisition of a dependency that is only a repository or archive, refreshed on its declared period. Preferred over a clone inside a script.
+Chezmoi-owned acquisition of a dependency that is only a repository or archive. Preferred over a clone inside a script. The git-repo externals are cloned by chezmoi and pulled at the start of every apply by `run_before_06-refresh-externals`.
 
 **Capture**:
 A local observation of live machine state, such as an exported preference domain, a Mackup candidate list, or a TCC audit, written under XDG state. It never becomes desired state without a hand edit.

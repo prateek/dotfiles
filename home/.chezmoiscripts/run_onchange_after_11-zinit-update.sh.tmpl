@@ -7,7 +7,8 @@
 # rendered content every week, so chezmoi re-runs it (run_onchange) on the first
 # apply of a new week: it pulls each plugin to latest, recompiles, and fires the
 # atpull hooks declared in zinit-init.zsh. chezmoi's change tracking keeps
-# `chezmoi status` clean between runs; zinit itself is a separate 168h external.
+# `chezmoi status` clean between runs; zinit itself is an
+# external that run_before_06-refresh-externals pulls every apply.
 # week: {{ output "date" "+%G-%V" | trim }}
 ZINIT_HOME="${XDG_DATA_HOME:-$HOME/.local/share}/zinit/zinit.git"
 if [ ! -r "$ZINIT_HOME/zinit.zsh" ]; then

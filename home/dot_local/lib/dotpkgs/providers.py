@@ -303,7 +303,7 @@ def zinit(ctx, check, names=None, include_declared=True):
 
 
 def externals(ctx, check, names=None, include_declared=True):
-    data = tomllib.loads(ctx.render('{{ includeTemplate ".chezmoiexternal.toml.tmpl" . }}'))
+    data = tomllib.loads(ctx.render('{{ includeTemplate "externals.toml.tmpl" . }}'))
     rows = []
     for name, item in data.items():
         if item.get('type') != 'git-repo' or (names is not None and name not in names):

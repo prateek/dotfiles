@@ -62,8 +62,8 @@ did not hold the overlay directory.
 - The devbox also keeps the `slack` plugin and the `agent-slack` CLI off
   ([ADR 0065](0065-a-machine-can-keep-a-plugin-off.md)), so neither the doc nor
   a skill points an agent there at a CLI that cannot work.
-- The overlay playbook reaches a machine at the external's weekly refresh, or
-  on `chezmoi apply --refresh-externals`.
+- The overlay playbook reaches a machine on its next apply, which pulls the
+  overlay first.
 - The public playbook is not templated, so it moved from
   `home/.chezmoitemplates/` to `home/.chezmoiassets/` and loads with `include`.
 

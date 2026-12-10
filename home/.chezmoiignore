@@ -110,8 +110,9 @@ Library/LaunchAgents/com.prateek.devbox-orca-tunnel.plist
 .config/direnv/direnv.toml
 {{- end }}
 
-{{/* Pi's AI-gateway providers and extensions link into the work overlay, so
-     manage each link only once the overlay holds its file. Script 42 removes
+{{/* Pi's AI-gateway providers and extensions link into the work overlay.
+     The gate reads only the feature and the overlay setting, never the clone,
+     because this file renders before the apply refreshes it. Script 42 removes
      a link this gate turns off. */}}
 {{- $pl := includeTemplate "pi-gateway-links.tmpl" . | fromJson }}
 {{- range $target := $pl.targets }}
@@ -119,7 +120,7 @@ Library/LaunchAgents/com.prateek.devbox-orca-tunnel.plist
 {{ $target }}
 {{-   end }}
 {{- end }}
-{{- if not (or (hasKey $pl.links ".pi/agent/extensions/anthropic-models.ts") (hasKey $pl.links ".pi/agent/extensions/no-bedrock.ts")) }}
+{{- if not $pl.links }}
 .pi/agent/extensions
 {{- end }}
 
