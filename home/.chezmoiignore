@@ -93,6 +93,11 @@ Library/LaunchAgents/com.prateek.gui-corp-ca.plist
 .local/bin/mcp-gateway-open-bg
 {{- end }}
 
+{{/* gcloud-reauth drives Prisma Access Browser via macOS Accessibility; work Mac only. */}}
+{{- if not $f.gcloud_reauth }}
+.local/bin/gcloud-reauth
+{{- end }}
+
 {{/* The devbox Orca tunnel only means something where a devbox is paired. */}}
 {{- if not $f.devbox_orca_tunnel }}
 .local/bin/devbox-orca-tunnel

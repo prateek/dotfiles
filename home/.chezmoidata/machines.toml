@@ -82,6 +82,9 @@ direnv_trust_monorepo = false
 # Wrap IT's MCP gateway so its per-session CyberArk sign-in opens in a
 # background Orca tab and asks for attention instead of stealing focus.
 mcp_gateway_browser_hook = false
+# Automate gcloud login + ADC refresh through Prisma Access Browser via
+# macOS Accessibility. Work Mac only (Prisma + CyberArk conditional access).
+gcloud_reauth = false
 # Another tool mirrors the agent harness asset directories (~/.claude/commands,
 # skills, rules, agents) and replaces them wholesale on every sync, so the
 # dotfiles leave targets under them unmanaged.
@@ -187,6 +190,7 @@ work_github_https = true
 # Whitelist the work monorepo's .envrc so direnv skips the per-worktree prompt.
 direnv_trust_monorepo = true
 mcp_gateway_browser_hook = true
+gcloud_reauth = true
 devbox_orca_tunnel = true
 pi_ai_gateway = true
 

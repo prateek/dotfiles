@@ -1,0 +1,706 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.14"
+# dependencies = [
+#   "pyobjc-framework-ApplicationServices==13.1",
+#   "pyobjc-framework-Cocoa==13.1",
+# ]
+# ///
+"""Automate `gcloud auth login --update-adc` through Prisma Access Browser.
+
+Opens the gcloud OAuth URL in a dedicated Prisma Access Browser window, clicks
+through Google's account chooser and consent prompt via macOS Accessibility,
+closes the window it created, restores focus, and sends a macOS notification.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import datetime as dt
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+PRISMA_BUNDLE_ID = "com.talon-sec.Work"
+OAUTH_HOSTS = {
+    "accounts.google.com",
+    "docs.cloud.google.com",
+    "cloud.google.com",
+    "localhost",
+    "127.0.0.1",
+}
+STALL_ESCALATION_SECONDS = 25.0
+MAX_LOG_BYTES = 512 * 1024
+
+
+@dataclasses.dataclass(frozen=True)
+class AccessibleNode:
+    index: int
+    role: str
+    label: str
+    pressable: bool
+
+
+@dataclasses.dataclass(frozen=True)
+class Action:
+    kind: str  # "done" | "press" | "push" | "human" | "wait"
+    node_index: int | None = None
+    reason: str = ""
+
+
+def decide(
+    url: str,
+    nodes: list[AccessibleNode],
+    *,
+    account: str | None,
+    auto_push: bool = True,
+    already_pushed: bool = False,
+) -> Action:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+
+    if (
+        (host in {"docs.cloud.google.com", "cloud.google.com"} and "/sdk/auth_success" in path)
+        or host in {"localhost", "127.0.0.1"}
+    ):
+        return Action("done")
+
+    if host == "accounts.google.com":
+        if "accountchooser" in path or "oauthchooseaccount" in path:
+            if not account:
+                return Action("human", reason="Pick a Google account in Prisma Browser (no gcloud account configured)")
+            acct = account.strip().lower()
+            for node in nodes:
+                if (
+                    node.pressable
+                    and node.role in {"AXLink", "AXButton", "AXGroup"}
+                    and acct in node.label.lower()
+                ):
+                    return Action("press", node.index, "pick-account")
+            for node in nodes:
+                if acct in node.label.lower():
+                    return Action("press", node.index, "pick-account")
+            return Action("wait")
+
+        if "/oauth" in path or "/consent" in path:
+            for node in nodes:
+                if node.role == "AXButton" and node.label.strip().lower() in {"allow", "continue"}:
+                    return Action("press", node.index, f"google-consent:{node.label.strip()}")
+
+    if "cyberark.cloud" in host:
+        if auto_push and not already_pushed:
+            for node in nodes:
+                if node.role == "AXButton" and "send me a push" in node.label.lower():
+                    return Action("push", node.index, "cyberark-push")
+        if not already_pushed:
+            return Action("human", reason="Complete CyberArk sign-in in Prisma Browser")
+
+    return Action("wait")
+
+
+def summarize_interactive(nodes: list[AccessibleNode], limit: int = 40) -> str:
+    interactive = [
+        n for n in nodes if n.role in {"AXButton", "AXLink"} or (n.role == "AXGroup" and n.pressable)
+    ]
+    items = [f"{n.index}:{n.role}:{n.label!r}" for n in interactive[:limit]]
+    suffix = f" (+{len(interactive) - limit} more)" if len(interactive) > limit else ""
+    return f"[{', '.join(items)}]{suffix}"
+
+
+def summarize_text(nodes: list[AccessibleNode], limit: int = 6) -> str:
+    texts = [n.label for n in nodes if n.role == "AXStaticText"][:limit]
+    return f"[{', '.join(repr(t) for t in texts)}]"
+
+
+def sanitize_url(url: str) -> str:
+    parsed = urlparse(url)
+    return f"{parsed.hostname or ''}{parsed.path or ''}"
+
+
+def default_log_path() -> Path:
+    if custom := os.environ.get("GCLOUD_REAUTH_LOG"):
+        return Path(custom)
+    state_home = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local/state")
+    return Path(state_home) / "dotfiles/gcloud-reauth.log"
+
+
+def rotate_log_if_needed(log_path: Path) -> None:
+    try:
+        if log_path.exists() and log_path.stat().st_size > MAX_LOG_BYTES:
+            log_path.replace(log_path.with_suffix(log_path.suffix + ".1"))
+    except OSError:
+        pass
+
+
+_VERBOSE = False
+
+
+def log(msg: str, log_path: Path) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    ts = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    line = f"{ts} [{os.getpid()}] {msg}"
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(line + "\n")
+    if _VERBOSE:
+        print(line, file=sys.stderr)
+
+
+def notify(body: str, title: str = "gcloud-reauth", log_path: Path | None = None) -> None:
+    if log_path is not None:
+        log(f"notify: {title} — {body}", log_path)
+    if tn := shutil.which("terminal-notifier"):
+        subprocess.run(
+            [tn, "-title", title, "-message", body, "-group", "gcloud-reauth"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        return
+    if osascript := shutil.which("osascript"):
+        esc_body = body.replace('"', '\\"')
+        esc_title = title.replace('"', '\\"')
+        subprocess.run(
+            [osascript, "-e", f'display notification "{esc_body}" with title "{esc_title}"'],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+
+
+def gcloud_tokens_valid(adc_only: bool, log_path: Path | None = None) -> bool:
+    checks: list[tuple[str, list[str]]] = [("adc", ["gcloud", "auth", "application-default", "print-access-token"])]
+    if not adc_only:
+        checks.insert(0, ("login", ["gcloud", "auth", "print-access-token"]))
+    for label, cmd in checks:
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+        if res.returncode != 0:
+            if log_path is not None:
+                log(f"token check expired/missing: {label} (rc={res.returncode})", log_path)
+            return False
+    if log_path is not None:
+        log(f"token check valid ({', '.join(label for label, _ in checks)}); skipping reauth", log_path)
+    return True
+
+
+def gcloud_account() -> str | None:
+    res = subprocess.run(
+        ["gcloud", "config", "get-value", "account"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    val = res.stdout.strip()
+    return None if not val or val == "(unset)" else val
+
+
+class PrismaDriver:
+    def __init__(self, log_path: Path) -> None:
+        import AppKit
+        import ApplicationServices as AS
+
+        self.AppKit = AppKit
+        self.AS = AS
+        self.log_path = log_path
+        self.previous_app: Any = None
+        self.oauth_window: Any = None
+        self.created_window: bool = False
+        self._enhanced_pids: set[int] = set()
+        self._elements: list[Any] = []
+
+    def preflight(self) -> str | None:
+        if not self.AS.AXIsProcessTrusted():
+            return (
+                "Accessibility permission is not granted for this process. "
+                "Enable it in System Settings -> Privacy & Security -> Accessibility."
+            )
+        ws = self.AppKit.NSWorkspace.sharedWorkspace()
+        if ws.URLForApplicationWithBundleIdentifier_(PRISMA_BUNDLE_ID) is None:
+            return f"Prisma Access Browser ({PRISMA_BUNDLE_ID}) is not installed."
+        return None
+
+    def _ax_attr(self, el: Any, attr: str) -> Any:
+        err, val = self.AS.AXUIElementCopyAttributeValue(el, attr, None)
+        return val if err == 0 else None
+
+    def _ax_actions(self, el: Any) -> list[str]:
+        err, actions = self.AS.AXUIElementCopyActionNames(el, None)
+        return list(actions) if err == 0 and actions else []
+
+    def _prisma_app(self) -> tuple[Any, Any] | None:
+        apps = self.AppKit.NSRunningApplication.runningApplicationsWithBundleIdentifier_(PRISMA_BUNDLE_ID)
+        if not apps:
+            return None
+        running = apps[0]
+        pid = int(running.processIdentifier())
+        ax_app = self.AS.AXUIElementCreateApplication(pid)
+        if pid not in self._enhanced_pids:
+            err = self.AS.AXUIElementSetAttributeValue(ax_app, "AXEnhancedUserInterface", True)
+            if err != 0:
+                log(f"AXEnhancedUserInterface failed for pid={pid} (err={err})", self.log_path)
+            self._enhanced_pids.add(pid)
+        return running, ax_app
+
+    def _windows(self) -> list[Any]:
+        pair = self._prisma_app()
+        if not pair:
+            return []
+        return list(self._ax_attr(pair[1], "AXWindows") or [])
+
+    def _press_file_menu(self, ax_app: Any, item_title: str) -> bool:
+        err, menu_bar = self.AS.AXUIElementCopyAttributeValue(ax_app, "AXMenuBar", None)
+        if err != 0 or not menu_bar:
+            log(f"AXMenuBar unavailable (err={err})", self.log_path)
+            return False
+        for item in self._ax_attr(menu_bar, "AXChildren") or []:
+            if self._ax_attr(item, "AXTitle") != "File":
+                continue
+            menus = self._ax_attr(item, "AXChildren") or []
+            if not menus:
+                return False
+            for entry in self._ax_attr(menus[0], "AXChildren") or []:
+                if self._ax_attr(entry, "AXTitle") == item_title:
+                    press_err = self.AS.AXUIElementPerformAction(entry, "AXPress")
+                    if press_err != 0:
+                        log(f"File -> {item_title} AXPress failed (err={press_err})", self.log_path)
+                    return press_err == 0
+        log(f"File -> {item_title} menu item not found", self.log_path)
+        return False
+
+    def open_url(self, url: str) -> bool:
+        self.previous_app = self.AppKit.NSWorkspace.sharedWorkspace().frontmostApplication()
+        prev_name = self.previous_app.localizedName() if self.previous_app else "none"
+        log(f"opening OAuth URL in Prisma (previous_app={prev_name})", self.log_path)
+
+        before = self._windows()
+        pair = self._prisma_app()
+        if pair and self._press_file_menu(pair[1], "New Window"):
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                for win in self._windows():
+                    if not any(win == old for old in before):
+                        self.oauth_window = win
+                        self.created_window = True
+                        log("created dedicated Prisma window", self.log_path)
+                        break
+                if self.oauth_window is not None:
+                    break
+                time.sleep(0.05)
+
+        res = subprocess.run(["open", "-g", "-b", PRISMA_BUNDLE_ID, url], check=False)
+        if res.returncode != 0:
+            log(f"open -g -b {PRISMA_BUNDLE_ID} failed (rc={res.returncode})", self.log_path)
+            return False
+        time.sleep(0.25)
+        self.restore_focus()
+        return True
+
+    def restore_focus(self) -> None:
+        if self.previous_app and self.previous_app.bundleIdentifier() != PRISMA_BUNDLE_ID:
+            self.previous_app.activateWithOptions_(self.AppKit.NSApplicationActivateIgnoringOtherApps)
+            log(f"restored focus to {self.previous_app.localizedName()}", self.log_path)
+
+    def bring_to_front(self) -> None:
+        pair = self._prisma_app()
+        if not pair:
+            return
+        if self.oauth_window is not None:
+            self.AS.AXUIElementPerformAction(self.oauth_window, "AXRaise")
+        pair[0].activateWithOptions_(self.AppKit.NSApplicationActivateIgnoringOtherApps)
+        log("brought Prisma OAuth window to front", self.log_path)
+
+    def _find_web_areas(self, el: Any, depth: int = 0) -> list[Any]:
+        if depth > 14:
+            return []
+        if self._ax_attr(el, "AXRole") == "AXWebArea":
+            return [el]
+        found: list[Any] = []
+        for child in self._ax_attr(el, "AXChildren") or []:
+            found.extend(self._find_web_areas(child, depth + 1))
+        return found
+
+    def _best_label(self, el: Any) -> str:
+        for attr in ("AXTitle", "AXDescription", "AXValue"):
+            val = self._ax_attr(el, attr)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        return ""
+
+    def _collect_nodes(
+        self,
+        el: Any,
+        depth: int,
+        elements: list[Any],
+        nodes: list[AccessibleNode],
+    ) -> None:
+        if depth > 25 or len(nodes) >= 400:
+            return
+        role = self._ax_attr(el, "AXRole") or ""
+        label = self._best_label(el)
+        pressable = "AXPress" in self._ax_actions(el)
+        if label and (role in {"AXButton", "AXLink", "AXStaticText"} or (role == "AXGroup" and pressable)):
+            nodes.append(AccessibleNode(len(elements), role, label, pressable))
+            elements.append(el)
+        for child in self._ax_attr(el, "AXChildren") or []:
+            self._collect_nodes(child, depth + 1, elements, nodes)
+
+    def snapshot(self) -> tuple[str, list[AccessibleNode]] | None:
+        if not self._prisma_app():
+            return None
+        windows = [self.oauth_window] if self.oauth_window is not None else self._windows()
+        for win in windows:
+            for web_area in self._find_web_areas(win):
+                raw_url = self._ax_attr(web_area, "AXURL")
+                if not raw_url:
+                    continue
+                url = str(raw_url)
+                host = (urlparse(url).hostname or "").lower()
+                if host in OAUTH_HOSTS or "cyberark.cloud" in host:
+                    if self.oauth_window is None:
+                        self.oauth_window = win
+                    elements: list[Any] = []
+                    nodes: list[AccessibleNode] = []
+                    self._collect_nodes(web_area, 0, elements, nodes)
+                    self._elements = elements
+                    return url, nodes
+        return None
+
+    def describe_visible_pages(self) -> str:
+        pair = self._prisma_app()
+        if not pair:
+            return "prisma_running=False"
+        windows = self._windows()
+        pages: list[str] = []
+        for win in windows:
+            for web_area in self._find_web_areas(win):
+                raw_url = self._ax_attr(web_area, "AXURL")
+                pages.append(sanitize_url(str(raw_url)) if raw_url else "<no-url>")
+        return f"prisma_running=True windows={len(windows)} pages={pages}"
+
+    def press(self, node_index: int) -> bool:
+        if not (0 <= node_index < len(self._elements)):
+            return False
+        el = self._elements[node_index]
+        err = self.AS.AXUIElementPerformAction(el, "AXPress")
+        if err == 0:
+            return True
+        # Fall back only to an immediate clickable parent (e.g. AXStaticText inside an AXLink/AXButton).
+        parent = self._ax_attr(el, "AXParent")
+        parent_role = self._ax_attr(parent, "AXRole") if parent else None
+        if parent and parent_role in {"AXLink", "AXButton"}:
+            perr = self.AS.AXUIElementPerformAction(parent, "AXPress")
+            if perr == 0:
+                return True
+            log(f"AXPress failed on node {node_index} (err={err}) and {parent_role} parent (err={perr})", self.log_path)
+            return False
+        log(f"AXPress failed on node {node_index} (err={err}, parent_role={parent_role})", self.log_path)
+        return False
+
+    def close_window(self) -> None:
+        if self.oauth_window is None or not self.created_window:
+            if self.oauth_window is not None:
+                log("leaving pre-existing Prisma window open (not created by gcloud-reauth)", self.log_path)
+            self.oauth_window = None
+            return
+        err, close_btn = self.AS.AXUIElementCopyAttributeValue(self.oauth_window, "AXCloseButton", None)
+        if err == 0 and close_btn is not None:
+            press_err = self.AS.AXUIElementPerformAction(close_btn, "AXPress")
+            log(f"closed OAuth window via AXCloseButton (err={press_err})", self.log_path)
+        else:
+            log(f"AXCloseButton unavailable on OAuth window (err={err})", self.log_path)
+        self.oauth_window = None
+        self.created_window = False
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if "--" in raw:
+        split = raw.index("--")
+        own_argv, extra_args = raw[:split], raw[split + 1 :]
+    else:
+        own_argv, extra_args = raw, []
+
+    env_timeout = os.environ.get("GCLOUD_REAUTH_TIMEOUT", "180")
+    try:
+        default_timeout = float(env_timeout)
+    except ValueError:
+        default_timeout = 180.0
+
+    env_auto_push = os.environ.get("GCLOUD_REAUTH_AUTO_PUSH", "1").lower() not in {"0", "false"}
+
+    parser = argparse.ArgumentParser(
+        prog="gcloud-reauth",
+        description="Automate `gcloud auth login --update-adc` through Prisma Access Browser.",
+    )
+    parser.add_argument(
+        "--adc-only",
+        action="store_true",
+        help="Run `gcloud auth application-default login` instead of `gcloud auth login --update-adc`",
+    )
+    parser.add_argument(
+        "--if-expired",
+        action="store_true",
+        help="Check login + ADC tokens first; exit 0 without reauth if valid",
+    )
+    parser.add_argument(
+        "--account",
+        default=os.environ.get("GCLOUD_REAUTH_ACCOUNT") or None,
+        help="Google account email to pick (default: `gcloud config get-value account`)",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=default_timeout,
+        help="Max seconds to wait for OAuth completion (default: 180)",
+    )
+    parser.add_argument(
+        "--auto-push",
+        action=argparse.BooleanOptionalAction,
+        default=env_auto_push,
+        help='Auto-click CyberArk "Send me a push" (default: enabled; override with --no-auto-push)',
+    )
+    parser.add_argument(
+        "--keep-window",
+        action="store_true",
+        help="Leave the OAuth Prisma window open after completion",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Log detected Accessibility nodes without clicking",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        action="store_true",
+        default=os.environ.get("GCLOUD_REAUTH_VERBOSE", "").lower() in {"1", "true"},
+        help="Mirror trace log lines to stderr",
+    )
+    args = parser.parse_args(own_argv)
+    args.extra_args = extra_args
+    return args
+
+
+def _terminate_proc(proc: subprocess.Popen[Any]) -> None:
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def _run(args: argparse.Namespace, log_path: Path) -> int:
+    started = time.monotonic()
+    if not shutil.which("gcloud"):
+        log("gcloud not found on PATH", log_path)
+        print("gcloud-reauth: gcloud not found on PATH", file=sys.stderr)
+        return 1
+
+    if args.if_expired and gcloud_tokens_valid(args.adc_only, log_path=log_path):
+        return 0
+
+    account = args.account or gcloud_account()
+    driver = PrismaDriver(log_path)
+
+    if preflight_err := driver.preflight():
+        log(f"preflight failed: {preflight_err}", log_path)
+        notify(preflight_err, log_path=log_path)
+        print(f"gcloud-reauth: {preflight_err}", file=sys.stderr)
+        return 1
+
+    gcloud_cmd = (
+        ["gcloud", "auth", "application-default", "login"]
+        if args.adc_only
+        else ["gcloud", "auth", "login", "--update-adc"]
+    ) + args.extra_args
+
+    with tempfile.TemporaryDirectory(prefix="gcloud-reauth-") as tmp:
+        url_file = Path(tmp) / "oauth-url.txt"
+        shim = Path(tmp) / "browser-hook.sh"
+        shim.write_text(f'#!/bin/sh\nprintf "%s" "$1" > "{url_file}"\n', encoding="utf-8")
+        shim.chmod(0o700)
+
+        env = os.environ.copy()
+        env["BROWSER"] = str(shim)
+
+        log(f"starting: {' '.join(gcloud_cmd)} (account={account or 'unset'} dry_run={args.dry_run})", log_path)
+        proc = subprocess.Popen(gcloud_cmd, env=env)
+        deadline = time.monotonic() + args.timeout
+
+        try:
+            oauth_url: str | None = None
+            while proc.poll() is None and time.monotonic() < deadline:
+                if url_file.exists():
+                    raw = url_file.read_text(encoding="utf-8").strip()
+                    if raw:
+                        oauth_url = raw
+                        break
+                time.sleep(0.1)
+
+            if oauth_url and proc.poll() is None:
+                log(f"captured OAuth URL host={urlparse(oauth_url).hostname}", log_path)
+                if not driver.open_url(oauth_url):
+                    msg = "Failed to open OAuth URL in Prisma Access Browser"
+                    notify(msg, log_path=log_path)
+                    print(f"gcloud-reauth: {msg}", file=sys.stderr)
+                    _terminate_proc(proc)
+                    return 1
+
+                already_pushed = False
+                human_notified = False
+                last_action_key = ""
+                same_action_count = 0
+                cooldown_until = 0.0
+                last_logged_url = ""
+                last_progress = time.monotonic()
+
+                while proc.poll() is None and time.monotonic() < deadline:
+                    now = time.monotonic()
+                    if now < cooldown_until:
+                        time.sleep(0.2)
+                        continue
+
+                    snap = driver.snapshot()
+                    if snap is None:
+                        if not human_notified and (now - last_progress) >= STALL_ESCALATION_SECONDS:
+                            human_notified = True
+                            reason = "Complete Google sign-in in Prisma Browser"
+                            log(f"stalled without OAuth page ({driver.describe_visible_pages()}): {reason}", log_path)
+                            driver.bring_to_front()
+                            notify(reason, log_path=log_path)
+                        time.sleep(0.35)
+                        continue
+
+                    url, nodes = snap
+                    url_key = sanitize_url(url)
+                    if url_key != last_logged_url:
+                        last_logged_url = url_key
+                        last_progress = now
+                        log(
+                            f"page {url_key} nodes={len(nodes)} "
+                            f"interactive={summarize_interactive(nodes)} text={summarize_text(nodes)}",
+                            log_path,
+                        )
+
+                    action = decide(
+                        url,
+                        nodes,
+                        account=account,
+                        auto_push=args.auto_push,
+                        already_pushed=already_pushed,
+                    )
+
+                    if action.kind == "done":
+                        log(f"reached completion URL: {url_key}", log_path)
+                        break
+                    if action.kind == "press" and action.node_index is not None:
+                        key = f"{url_key}:{action.reason}"
+                        same_action_count = same_action_count + 1 if key == last_action_key else 1
+                        last_action_key = key
+                        if same_action_count <= 2:
+                            if args.dry_run:
+                                log(f"[dry-run] would press node {action.node_index} ({action.reason})", log_path)
+                                last_progress = now
+                            else:
+                                ok = driver.press(action.node_index)
+                                log(f"pressed node {action.node_index} ({action.reason}) ok={ok}", log_path)
+                                if ok:
+                                    last_progress = now
+                                    cooldown_until = time.monotonic() + 0.9
+                        elif not human_notified:
+                            human_notified = True
+                            reason = f"Finish Google sign-in in Prisma Browser ({action.reason} did not advance)"
+                            log(
+                                f"press retry cap reached on {url_key} interactive={summarize_interactive(nodes)}",
+                                log_path,
+                            )
+                            driver.bring_to_front()
+                            notify(reason, log_path=log_path)
+                    elif action.kind == "push" and action.node_index is not None:
+                        already_pushed = True
+                        last_progress = now
+                        if args.dry_run:
+                            log(f"[dry-run] would press CyberArk push node {action.node_index}", log_path)
+                        else:
+                            ok = driver.press(action.node_index)
+                            log(f"pressed CyberArk push node {action.node_index} ok={ok}", log_path)
+                            notify("Approve the push notification to finish gcloud sign-in", log_path=log_path)
+                    elif action.kind == "human" and not human_notified:
+                        human_notified = True
+                        log(
+                            f"human action needed on {url_key}: {action.reason} "
+                            f"interactive={summarize_interactive(nodes)}",
+                            log_path,
+                        )
+                        driver.bring_to_front()
+                        notify(action.reason, log_path=log_path)
+                    elif not human_notified and (now - last_progress) >= STALL_ESCALATION_SECONDS:
+                        human_notified = True
+                        reason = f"Finish sign-in in Prisma Browser (waiting on {url_key})"
+                        log(
+                            f"stalled on {url_key}: interactive={summarize_interactive(nodes)} "
+                            f"text={summarize_text(nodes)}",
+                            log_path,
+                        )
+                        driver.bring_to_front()
+                        notify(reason, log_path=log_path)
+
+                    time.sleep(0.4)
+
+            if proc.poll() is None:
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    proc.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    log(f"timed out after {args.timeout:.0f}s ({driver.describe_visible_pages()})", log_path)
+                    notify(f"gcloud reauth timed out after {args.timeout:.0f}s", log_path=log_path)
+                    _terminate_proc(proc)
+                    return 124
+        finally:
+            if not args.keep_window:
+                driver.close_window()
+            driver.restore_focus()
+
+        rc = proc.returncode or 0
+        elapsed = time.monotonic() - started
+        log(f"gcloud exited with status {rc} in {elapsed:.1f}s", log_path)
+        if rc == 0:
+            notify("Google Cloud credentials refreshed", log_path=log_path)
+        else:
+            notify(f"gcloud reauth failed (exit {rc})", log_path=log_path)
+        return rc
+
+
+def main(argv: list[str] | None = None) -> int:
+    global _VERBOSE
+    args = parse_args(argv)
+    _VERBOSE = args.verbose
+    log_path = default_log_path()
+    rotate_log_if_needed(log_path)
+    try:
+        return _run(args, log_path)
+    except Exception:
+        log(f"unhandled exception:\n{traceback.format_exc().rstrip()}", log_path)
+        raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

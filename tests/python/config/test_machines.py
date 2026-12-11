@@ -20,7 +20,7 @@ class MachineFeaturesTests(RepoTestCase):
                 "apply_macos_defaults": True, "secrets_enabled": False,
                 "private_overlay": False, "elevation": "none", "granola_mcp": False,
                 "tls_inspection": False, "mcp_gateway_browser_hook": False,
-                "devbox_orca_tunnel": False,
+                "gcloud_reauth": False, "devbox_orca_tunnel": False,
             },
             "personal": {
                 "pin_hostname": True,
@@ -49,7 +49,7 @@ class MachineFeaturesTests(RepoTestCase):
                 "agent_plugins_off": [],
                 "private_overlay": True, "elevation": "jamf-self-service", "granola_mcp": False,
                 "tls_inspection": True, "mcp_gateway_browser_hook": True,
-                "devbox_orca_tunnel": True,
+                "gcloud_reauth": True, "devbox_orca_tunnel": True,
                 "slack_playbook": "agent-slack",
             },
             "devbox": {
