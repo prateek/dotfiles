@@ -1,4 +1,5 @@
 {{- $pl := includeTemplate "pi-gateway-links.tmpl" . | fromJson -}}
+{{- $wo := includeTemplate "work-overlay-paths.tmpl" . | fromJson -}}
 {{ template "script_lib.sh" . }}
 
 # .chezmoiignore stops managing a Pi gateway link once its gate turns off, but
@@ -31,3 +32,43 @@ for target in{{ range $target := $pl.targets }}{{ if hasKey $pl.links $target }}
     warn "pi gateway: $path points at $(readlink "$path"), which the work overlay does not hold; pi will not load it."
   fi
 done
+{{- if hasKey $pl.links ".pi/agent/models.json" }}
+
+# The overlay may link models.json to the gateway config upstream rather than
+# hold a reviewed copy, so model changes arrive without a review. Pi runs a
+# provider's `!command` apiKey and sends that key to the provider's baseUrl, so
+# an upstream change to either still needs one: the overlay's reviewed.json
+# lists the commands and hosts already reviewed. Models that use anything else
+# lose the link until reviewed.json catches up. The extensions stay reviewed
+# copies; a warning names any that differ from upstream.
+pi_dir={{ $wo.pi | squote }}
+models="$HOME/.pi/agent/models.json"
+if [ -L "$pi_dir/models.json" ] && [ -e "$models" ]; then
+  reviewed="$pi_dir/reviewed.json"
+  if ! have jq; then
+    unreviewed="everything (jq is missing, so nothing can be checked)"
+  elif [ ! -f "$reviewed" ]; then
+    unreviewed="everything ($reviewed is missing)"
+  else
+    unreviewed="$(jq -r --slurpfile ok "$reviewed" '
+      [(.providers // {})[] |
+        ((.apiKey // "") | select(startswith("!")) as $c
+          | select(($ok[0].commands // []) | index($c) | not) | "command \($c)"),
+        ((.baseUrl // "") | capture("^[A-Za-z][A-Za-z0-9+.-]*://(?<h>[^/:?#]+)").h as $h
+          | select(($ok[0].hosts // []) | index($h) | not) | "host \($h)")
+      ] | unique | join(", ")' "$models" 2>&1)" || unreviewed="everything ($models does not parse: $unreviewed)"
+  fi
+  if [ -n "$unreviewed" ]; then
+    rm -f "$models"
+    warn "pi gateway: upstream models.json uses unreviewed $unreviewed; unlinked $models until $reviewed lists it. Pi has no gateway providers meanwhile."
+  fi
+  upstream="$(cd "$pi_dir" && cd "$(dirname "$(readlink models.json)")" && pwd -P)" || upstream=""
+  for extension in "$pi_dir"/extensions/*; do
+    [ -f "$extension" ] || continue
+    theirs="$upstream/extensions/$(basename "$extension")"
+    if [ -n "$upstream" ] && [ -f "$theirs" ] && ! cmp -s "$extension" "$theirs"; then
+      warn "pi gateway: $(basename "$extension") differs from $theirs; review the change and copy it into the overlay."
+    fi
+  done
+fi
+{{- end }}

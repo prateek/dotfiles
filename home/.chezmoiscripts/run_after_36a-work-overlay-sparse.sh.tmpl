@@ -6,6 +6,11 @@
 # picks the directory. Narrow the checkout to the overlay directory here, after
 # the clone and before scripts 37 and 39 read it. Idempotent, so it runs every
 # apply; it also narrows a clone made before the external went sparse.
+#
+# The overlay can link to files elsewhere in the work repo, such as a teammate's
+# Pi gateway config it tracks instead of copying. Its sparse-paths file lists
+# those directories, one repo-relative path per line, and they join the
+# checkout too.
 
 set -euo pipefail
 
@@ -15,7 +20,19 @@ if [ ! -d "$clone/.git" ]; then
   exit 0
 fi
 {{- if $wo.subdir }}
-git -C "$clone" sparse-checkout set --cone {{ $wo.subdir | squote }}
+subdir={{ $wo.subdir | squote }}
+paths=("$subdir")
+# Read from HEAD: a first clone has not checked the overlay directory out yet.
+if listed="$(git -C "$clone" show "HEAD:$subdir/sparse-paths" 2>/dev/null)"; then
+  while IFS= read -r path; do
+    case "$path" in
+      '' | '#'*) ;;
+      /* | .. | ../* | */.. | */../*) warn "work overlay: ignoring sparse path $path, which leaves the repo." ;;
+      *) paths+=("$path") ;;
+    esac
+  done <<< "$listed"
+fi
+git -C "$clone" sparse-checkout set --cone "${paths[@]}"
 {{- else }}
 git -C "$clone" sparse-checkout disable
 {{- end }}

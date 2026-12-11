@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Dotfiles source-state architecture and validation entrypoints."
 created: 2026-04-27
-updated: 2026-12-10
+updated: 2026-12-11
 related:
   - ../index.md
   - ../adr/0006-chezmoi-migration-prototype.md
@@ -120,6 +120,15 @@ Scripts must be idempotent. A rerun should converge or report a clear blocker.
   files lags one apply behind. Gate on the feature, and have an after-script
   warn about what the checkout lacks, as `run_after_42-pi-gateway-links` does
   for Pi's gateway links.
+- The work overlay can track a file elsewhere in the work repo instead of
+  copying it: it commits a relative symlink and lists the target's directory
+  in its `sparse-paths` file, which `run_after_36a-work-overlay-sparse` adds
+  to the checkout. Pi's gateway `models.json` arrives that way. Pi runs a
+  provider's `!command` key and sends the key to the provider's host, so
+  `run_after_42-pi-gateway-links` unlinks a tracked `models.json` whose
+  commands or hosts the overlay's `reviewed.json` does not list. The gateway's
+  Pi extensions stay reviewed copies, and the script names any that differ
+  from upstream.
 
 ## Packages And Tools
 

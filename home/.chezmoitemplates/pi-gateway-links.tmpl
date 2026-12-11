@@ -12,7 +12,7 @@
   Nothing here looks at the clone: .chezmoiignore renders this before the
   apply refreshes or clones the overlay, so a gate on its files would lag one
   apply behind. run_after_42-pi-gateway-links warns about a link whose file the
-  overlay lacks.
+  overlay lacks, and reviews a models.json the overlay tracks from upstream.
 */ -}}
 {{- $f := includeTemplate "features.tmpl" . | fromJson -}}
 {{- $wo := includeTemplate "work-overlay-paths.tmpl" . | fromJson -}}
