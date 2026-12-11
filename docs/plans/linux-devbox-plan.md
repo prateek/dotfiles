@@ -4,7 +4,7 @@ doc_type: plan
 summary: "Runs the dotfiles and headless Orca on the work-provisioned Linux devbox, defining ownership between the devbox bootstrap, agent sync, image, and chezmoi"
 owner: Prateek
 created: 2026-09-24
-updated: 2026-12-07
+updated: 2026-12-11
 related:
   - ../adr/0040-devbox-machine-type.md
   - ../adr/0043-devbox-os-gating.md
@@ -143,6 +143,11 @@ and credential settings win.
   outlive the tmux session, so a restart or upgrade never
   keeps the old version or environment, and it waits for every Orca process to
   exit, because a server still tearing down holds Orca's single-instance lock.
+  A start then moves aside (renames, never deletes) an `orcad.lock` that
+  this host wrote in an earlier boot under another `/etc/machine-id`. A
+  restart onto a newer workstation image changes the machine id while the
+  lock stays on the home disk, and orcad refuses such a lock as possibly held
+  by another machine sharing the data root (it wedged the box on 2026-12-11).
 - Each proven increment is one landable commit. Nothing lands until Prateek
   says so.
 

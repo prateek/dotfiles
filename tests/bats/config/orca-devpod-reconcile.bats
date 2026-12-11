@@ -83,8 +83,13 @@ esac'
   # leaves its orcad server and PTY daemon running detached, as Orca 1.4.261
   # does, reports ready, and makes a pairing offer unless told not to. An offer
   # also shows up in plain text, as a browser link carrying the code.
+  # It also exits, ending its session, at a lock another machine id wrote, as
+  # orcad does even when that machine is this one before a restart changed its
+  # machine id.
   stub orca-ide 'orcad="/home/me/.config/orca/orcad-artifacts/linux-x64-glibc"
 if grep -q "orcad-server.js" "$PROCESSES"; then echo "orcad_instance_lock_held"; exit 3; fi
+lock="$XDG_CONFIG_HOME/orca/orcad.lock"
+if [[ -e "$lock" ]] && ! grep -qF "\"machineIdentity\":\"$(<"$ORCA_MACHINE_ID_FILE")\"" "$lock"; then echo "orcad_instance_lock_holder_unverifiable"; rm -f "$STUB_SESSION"; exit 1; fi
 echo "$orcad/runtimes/node-1/bin/node $orcad/0.1.0+abc/orcad-server.js --bind 0.0.0.0 --port 6768" >>"$PROCESSES"
 echo "$orcad/runtimes/node-1/bin/node --max-semi-space-size=4 $orcad/0.1.0+abc/daemon-entry.js --socket s" >>"$PROCESSES"
 pairing=",\"pairing\":{\"url\":\"orca://pair?code=secret\"}"
@@ -92,6 +97,17 @@ link="open http://127.0.0.1:6768/#pairing=orca%3A%2F%2Fpair%3Fcode%3Dsecret"
 [[ " $* " != *" --no-pairing "* ]] || { pairing=""; link=""; }
 printf "starting\n%s\n{\"type\":\"orca_server_ready\",\"boundEndpoint\":\"ws://0.0.0.0:6768\"%s}\n" "$link" "$pairing"'
   export ORCA_IDE_BIN="$FIXTURE/bin/orca-ide"
+  export ORCA_BOOT_ID_FILE="$FIXTURE/boot_id" ORCA_MACHINE_ID_FILE="$FIXTURE/machine-id"
+  echo 16948ff9-0948-427a-97de-b1f9a90f7b04 >"$ORCA_BOOT_ID_FILE"
+  echo 8bea699a492c5148ae2a64f36b11a38e >"$ORCA_MACHINE_ID_FILE"
+}
+
+# Writes the lock orcad left on host $1 in boot $2, under machine id $3 (by
+# default the one the workstation image had then) and uid $4 (this user's).
+orcad_lock() {
+  mkdir -p "$XDG_CONFIG_HOME/orca"
+  printf '{"pid":1285829,"bootId":"%s","identity":"%s","acquiredAt":"2026-12-10T09:00:45.411Z","role":"orcad","machineIdentity":"%s","host":"%s"}' \
+    "$2" "${4:-$(id -u)}" "${3:-c89a39d8c42e4835ac7f70c82423882b}" "$1" >"$XDG_CONFIG_HOME/orca/orcad.lock"
 }
 
 # Publishes a release manifest naming version $1, with electron-builder's shape.
@@ -456,4 +472,38 @@ YAML
   assert_success
   run cat "$CRONTAB_FILE"
   assert_output '* * * * * other-job'
+}
+
+@test "Start moves aside orcad's own lock from before a restart that changed the machine id" {
+  orcad_lock "$(hostname)" 156caaf8-ef99-4544-ba89-1a9fded54bc4
+  cp "$XDG_CONFIG_HOME/orca/orcad.lock" "$FIXTURE/lock-before"
+  run_bash 0 "$script" start
+  assert_success
+  [[ "$stderr" == *"moved aside a stale orcad lock from boot 156caaf8-ef99-4544-ba89-1a9fded54bc4 under machine id c89a39d8c42e4835ac7f70c82423882b"* ]]
+  [[ "$stderr" == *"ready on remote port 6768"* ]]
+  [[ ! -e "$XDG_CONFIG_HOME/orca/orcad.lock" ]]
+  moved=("$XDG_CONFIG_HOME"/orca/orcad.lock.stale-*)
+  [[ "${#moved[@]}" -eq 1 ]]
+  cmp "$FIXTURE/lock-before" "${moved[0]}"
+}
+
+@test "Start leaves alone a lock another host, boot or user may hold" {
+  old_boot=156caaf8-ef99-4544-ba89-1a9fded54bc4
+  for holder in "other-devbox $old_boot" "$(hostname) $(<"$ORCA_BOOT_ID_FILE")" \
+    "$(hostname) $old_boot c89a39d8c42e4835ac7f70c82423882b 4242"; do
+    # shellcheck disable=SC2086 # each holder is host, boot, machine id, uid
+    orcad_lock $holder
+    run_bash 1 "$script" start
+    [[ "$stderr" == *"Orca exited before becoming ready"* ]]
+    [[ -e "$XDG_CONFIG_HOME/orca/orcad.lock" ]]
+  done
+
+  # Under this machine id, orcad judges an earlier boot's lock itself, so the
+  # reconciler leaves it for orcad to reclaim.
+  orcad_lock "$(hostname)" "$old_boot" "$(<"$ORCA_MACHINE_ID_FILE")"
+  run_bash 0 "$script" start
+  assert_success
+  [[ -e "$XDG_CONFIG_HOME/orca/orcad.lock" ]]
+  run compgen -G "$XDG_CONFIG_HOME/orca/orcad.lock.stale-*"
+  assert_failure
 }

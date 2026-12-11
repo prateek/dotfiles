@@ -40,6 +40,8 @@ log="$state_dir/serve.log"
 offer="$state_dir/pairing-offer"
 run_script="$state_dir/run"
 orca_ide="${ORCA_IDE_BIN:-/usr/bin/orca-ide}"
+boot_id_file="${ORCA_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}"
+machine_id_file="${ORCA_MACHINE_ID_FILE:-/etc/machine-id}"
 pairing=0
 update_failed=0
 
@@ -211,6 +213,49 @@ discard_download() {
   rm -f "$deb.tmp" "$fetched_manifest"
   rmdir "${deb%/*}" 2>/dev/null || true
   die "$1"
+}
+
+# A restart can boot the workstation from a newer image with another
+# /etc/machine-id, while the data root lives on the persistent home disk. orcad
+# then reads the lock its own previous boot left as another machine's and
+# refuses to start or reclaim it. Only this workstation mounts its home disk,
+# so a lock this host wrote in an earlier boot under another machine id has no
+# live holder. Call only after stop_server, which leaves no Orca process
+# running; the reconcile lock keeps any other start of this script from
+# writing a fresh lock before the rename. The lock is renamed, not deleted, for
+# inspection, and nothing prunes the renamed copies.
+set_aside_stale_lock() {
+  local lock="$config_dir/orcad.lock" stale aside
+
+  [[ -f "$lock" ]] || return 0
+  stale="$(python3 - "$lock" "$(id -u)" "$boot_id_file" "$machine_id_file" <<'PY'
+import json
+import socket
+import sys
+
+lock_path, uid, boot_id_path, machine_id_path = sys.argv[1:]
+try:
+    lock = json.load(open(lock_path))
+    boot_id = open(boot_id_path).read().strip()
+    machine_id = open(machine_id_path).read().strip()
+except (OSError, ValueError):
+    raise SystemExit(1)
+if not isinstance(lock, dict):
+    raise SystemExit(1)
+lock_boot, lock_machine = lock.get("bootId"), lock.get("machineIdentity")
+if not (
+    lock.get("host") == socket.gethostname()
+    and lock.get("identity") == uid
+    and lock_boot and boot_id and lock_boot != boot_id
+    and lock_machine and machine_id and lock_machine != machine_id
+):
+    raise SystemExit(1)
+print(f"from boot {lock_boot} under machine id {lock_machine} (now {machine_id})")
+PY
+)" || return 0
+  aside="$lock.stale-$(date -u +%Y%m%dT%H%M%SZ)"
+  mv "$lock" "$aside" || die "could not move aside the stale orcad lock $lock"
+  log_info "moved aside a stale orcad lock $stale to $aside"
 }
 
 # Each release is a new 200 MB package; keep only the one now serving.
@@ -472,6 +517,7 @@ start_server() {
     return
   fi
   stop_server
+  set_aside_stale_lock
 
   : >"$log"
   chmod 600 "$log"
