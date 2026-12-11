@@ -37,7 +37,6 @@ Skills: `utils-agent:orca-cli`.
 
 - On a Mac after `chezmoi apply`: `claude plugin list` shows `slack@prateek-local` enabled, and a new session lists `slack:agent-slack`.
 - On the work Mac: `~/.agents/docs/slack.md` opens with the agent-slack playbook and ends with the Chronosphere map.
-- In pi on a Mac, after `/claude:plugin apply`: the `agent-slack` skill loads.
 
 Skills: `agent-skill-management`, `chezmoi-management`.
 
@@ -47,3 +46,9 @@ Skills: `agent-skill-management`, `chezmoi-management`.
 - After the box's next stop/start: `crontab -l` lists the `devbox dotfiles daily update` and `orca-devpod-reconcile daily update` entries, and `~/.local/state/dotfiles/devbox-orca.log` ends in `ready on remote port 6768`.
 
 Skills: `chezmoi-management`.
+
+## 2026-12-11: crit plan hook split into crit-plan-hook (7737234f, docs/adr/0067-a-harness-skips-a-plugin-it-cannot-load.md)
+
+- On the personal Mac after `chezmoi apply` (the work Mac's managed policy blocks plugin hooks): `claude plugin list` shows `crit-plan-hook@prateek-local` 1.0.0 enabled, and exiting plan mode in a new Claude session opens a crit review of the plan.
+
+Skills: `agent-skill-management`, `crit:crit`.
