@@ -4,12 +4,13 @@ doc_type: adr
 summary: "A machine names local plugins it does not get in the agent_plugins_off feature; every harness on it uninstalls them, and a CLI that serves only such a plugin is not installed."
 owner: Prateek
 created: 2026-12-08
-updated: 2026-12-08
+updated: 2026-12-11
 related:
   - 0059-one-plugin-set-for-every-harness.md
   - 0012-config-gating-convention.md
   - 0041-agent-clis-single-declaration.md
   - ../references/agent-marketplace.md
+  - 0067-a-harness-skips-a-plugin-it-cannot-load.md
 status_detail: "Prateek decided the agent-slack skill stays off the devbox and asked for this to land. The mechanism here is the implementing session's design and awaits his review."
 ---
 

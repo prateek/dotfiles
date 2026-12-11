@@ -1,19 +1,22 @@
 {{- $f := includeTemplate "features.tmpl" . | fromJson -}}
-{{- /* A plugin in agent_plugins_off (ADR 0065) is left out: this file is rendered
-       whole, and Pi uninstalls a plugin its config no longer declares. */ -}}
+{{- /* This file is rendered whole, and Pi uninstalls a plugin its config no
+       longer declares, so a plugin Pi must not have is left out, not pinned
+       disabled. That covers agent_plugins_off (ADR 0065), a plugin whose
+       unsupported_harnesses names pi (ADR 0067), and
+       retired_agent_upstream_plugins, whose marketplaces this file does not
+       declare: Pi reports such an entry as a dangling reference. */ -}}
 {{- $plugins := dict -}}
 {{- range $name, $policy := .agent_plugins -}}
-{{- if not (has $name $f.agent_plugins_off) -}}
+{{- if not (or (has $name $f.agent_plugins_off) (has "pi" (get $policy "unsupported_harnesses" | default (list)))) -}}
 {{- $_ := set $plugins (printf "%s@prateek-local" $name) (dict "enabled" $policy.default_loaded) -}}
 {{- end -}}
 {{- end -}}
 {{- $markets := dict "prateek-local" (dict "source" (printf "%s/.agents/plugins" .chezmoi.homeDir) "autoupdate" false) -}}
 {{- range (get . "agent_upstream_plugins" | default (list)) -}}
+{{- if not (has "pi" (get . "unsupported_harnesses" | default (list))) -}}
 {{- $_ := set $markets .marketplace (dict "source" (printf "https://github.com/%s.git" .repository) "autoupdate" false) -}}
 {{- $_ := set $plugins (printf "%s@%s" .plugin .marketplace) (dict "enabled" .default_loaded) -}}
 {{- end -}}
-{{- range (get . "retired_agent_upstream_plugins" | default (list)) -}}
-{{- $_ := set $plugins (printf "%s@%s" .plugin .marketplace) (dict "enabled" false) -}}
 {{- end -}}
 {{- $wo := includeTemplate "work-overlay.tmpl" . | fromJson -}}
 {{- if $wo.marketplace -}}

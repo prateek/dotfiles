@@ -1,12 +1,14 @@
 import json
 
 from tests.support.python import ROOT, RepoTestCase
+from .plugins import package_policy
 
 
 class PiConfigTests(RepoTestCase):
     packages = [
         "npm:@earendil-works/pi-ai", "npm:@earendil-works/pi-coding-agent", "npm:@earendil-works/pi-tui",
         "npm:pi-claude-marketplace", "npm:typebox", "npm:pi-vim", "npm:pi-statusline",
+        "git:github.com/ayghri/i-have-adhd",
     ]
     vim = {"clipboardMirror": "yank", "modeColors": {"insert": "borderMuted", "normal": "borderAccent", "ex": "warning"},
            "syncBorderColorWithMode": True}
@@ -57,13 +59,31 @@ class PiConfigTests(RepoTestCase):
         result = self.command(modify, json.dumps(current).encode())
         self.assertEqual(json.loads(result.stdout)["packages"], ["npm:pi-vim", "npm:custom"])
 
-    def test_marketplace_schema_and_enable_policy_match_claude(self):
+    def test_marketplace_schema_and_enable_policy_match_the_package_policy(self):
         path = "home/dot_pi/agent/claude-plugins.json.tmpl"
         pi = json.loads(self.render(path))
-        claude = json.loads(self.render("home/.chezmoitemplates/agent-claude-plugin-settings.json.tmpl"))
         self.assertEqual(pi["schemaVersion"], 1)
         self.assertNotIn("_generated", pi)
         self.assertIn(".agent_plugins", (ROOT / path).read_text())
         self.assertEqual(pi["marketplaces"]["prateek-local"]["source"], str(self.home / ".agents/plugins"))
         self.assertIs(pi["marketplaces"]["prateek-local"]["autoupdate"], False)
-        self.assertEqual({key: value["enabled"] for key, value in pi["plugins"].items()}, claude["enabledPlugins"])
+        # The file is rendered whole, so retired official installs are left out, not pinned off.
+        self.assertEqual({key: value["enabled"] for key, value in pi["plugins"].items()},
+                         package_policy(retired=False, harness="pi"))
+
+    def test_plugins_pi_cannot_load_are_left_out_with_their_marketplace(self):
+        pi = json.loads(self.render("home/dot_pi/agent/claude-plugins.json.tmpl"))
+        # Pi has no event for crit's PermissionRequest hook, so only the hook plugin stays out.
+        self.assertIn("crit@prateek-local", pi["plugins"])
+        self.assertNotIn("crit-plan-hook@prateek-local", pi["plugins"])
+        # i-have-adhd reaches Pi as the upstream's own Pi package instead.
+        self.assertNotIn("i-have-adhd@i-have-adhd", pi["plugins"])
+        self.assertNotIn("i-have-adhd", pi["marketplaces"])
+        settings = json.loads(self.command(self.modifier("home/dot_pi/agent/modify_settings.json.tmpl")).stdout)
+        self.assertIn("git:github.com/ayghri/i-have-adhd", settings["packages"])
+
+    def test_every_plugin_names_a_declared_marketplace(self):
+        # Pi refuses a plugin whose marketplace the file does not declare ({dangling reference}).
+        pi = json.loads(self.render("home/dot_pi/agent/claude-plugins.json.tmpl"))
+        undeclared = {key for key in pi["plugins"] if key.rpartition("@")[2] not in pi["marketplaces"]}
+        self.assertEqual(undeclared, set())

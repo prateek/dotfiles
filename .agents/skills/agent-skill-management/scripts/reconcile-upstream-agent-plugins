@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tomllib
 
-from agent_skill_lib import REPO_ROOT
+from agent_skill_lib import REPO_ROOT, check_unsupported_harnesses
 from codex_rpc import enabled_edit, requests
 
 CODEX_CATALOGS = (".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json")
@@ -30,9 +30,12 @@ def load_policy(path: Path) -> tuple[list[dict], list[dict]]:
     retired = data.get("retired_agent_upstream_plugins", [])
     identities = set()
     for entry in entries:
-        if set(entry) != {"marketplace", "plugin", "repository", "ref", "default_loaded"}:
-            raise ValueError("upstream plugin policy requires explicit identity, source, ref, and default_loaded")
+        required = {"marketplace", "plugin", "repository", "ref", "default_loaded"}
+        if not required <= set(entry) <= required | {"unsupported_harnesses"}:
+            raise ValueError("upstream plugin policy requires explicit identity, source, ref, and default_loaded, "
+                             "and allows only unsupported_harnesses besides")
         valid_identity(entry)
+        check_unsupported_harnesses(f"{entry['plugin']}@{entry['marketplace']}", entry)
         if entry["marketplace"] == "prateek-local":
             raise ValueError("upstream marketplaces cannot own prateek-local")
         if not isinstance(entry["repository"], str) or not re.fullmatch(r"[a-zA-Z0-9._-]+/[a-zA-Z0-9._-]+", entry["repository"]):

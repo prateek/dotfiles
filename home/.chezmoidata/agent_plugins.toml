@@ -1,12 +1,20 @@
 # Authored plugins and the adapters we keep for their patches. Every plugin goes to
 # every harness, unless the machine names it in agent_plugins_off (machines.toml),
-# which uninstalls it there. Official plugins are in agent_upstream_plugins.toml.
+# which uninstalls it there, or the plugin lists a harness that cannot load it in
+# unsupported_harnesses (ADR 0067; only "pi" is honored). Official plugins are in
+# agent_upstream_plugins.toml.
 
 [agent_plugins.core]
 default_loaded = true
 
 [agent_plugins.crit]
 default_loaded = true
+
+# crit's plan review: a PermissionRequest hook on ExitPlanMode, which Pi has no
+# event for. Kept apart from crit so Pi still gets the crit skills.
+[agent_plugins.crit-plan-hook]
+default_loaded = true
+unsupported_harnesses = ["pi"]
 
 [agent_plugins.design]
 default_loaded = false

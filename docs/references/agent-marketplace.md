@@ -4,13 +4,14 @@ doc_type: reference
 summary: "Isolated APM source/build project, host activation, recovery, and validation lanes."
 owner: Prateek
 created: 2026-09-07
-updated: 2026-12-08
+updated: 2026-12-11
 related:
   - ../../agent-marketplace/README.md
   - ../../.agents/skills/agent-skill-management/SKILL.md
   - ../adr/0023-apm-agent-marketplace-packaging.md
   - ../adr/0025-shared-apm-acquisition.md
   - ../adr/0039-work-overlay-in-work-repo.md
+  - ../adr/0067-a-harness-skips-a-plugin-it-cannot-load.md
   - ../retired.md
 
 ---
@@ -56,8 +57,9 @@ Five adapters carry patches we keep, and serve every harness in place of the
 official install: Better Writing (explicit-only controls), pstack (human-only
 setup), and, pending a decision on their patches, Matt Pocock, Crit, and
 Obsidian Wiki. Their official installs are listed in
-`retired_agent_upstream_plugins`, which the reconciler uninstalls and the config
-templates pin disabled. The writing router resolves Better Writing through the
+`retired_agent_upstream_plugins`, which the reconciler uninstalls. The Claude
+config pins them disabled because its merge keeps stale keys; the Pi file is
+rendered whole and leaves them out. The writing router resolves Better Writing through the
 client skill catalog instead of a sibling-directory link.
 The follow-up plan is retired (`plans/additional-upstream-agent-plugins-plan.md` in the [ledger](../retired.md)).
 
@@ -71,6 +73,7 @@ The consumer boundary is:
 | `agent-marketplace/build/marketplace` | Validated disposable native artifact |
 | `home/.chezmoidata/agent_plugins.toml` | Default enablement for every local plugin |
 | `agent_plugins_off` in `home/.chezmoidata/machines.toml` | Local plugins a machine does not install |
+| `unsupported_harnesses` on a plugin entry in either policy file | Harnesses that cannot load the plugin; only `"pi"` is honored |
 | `home/.chezmoidata/agent_upstream_plugins.toml` | Official native sources, enabled defaults, and retired official installs |
 | `~/.agents/plugins` | Materialized shared marketplace |
 | `~/.agents/plugins.previous` | Previous artifact retained for rollback |
@@ -138,6 +141,20 @@ desired-state file omits it. The materialized artifact still contains it.
 
 A hand-run reconcile on such a machine needs the same `--off` names; without
 them it reinstalls the plugin.
+
+## Plugins a harness cannot load
+
+A plugin entry in `agent_plugins.toml` or `agent_upstream_plugins.toml` can list
+`unsupported_harnesses = ["pi"]`
+([ADR 0067](../adr/0067-a-harness-skips-a-plugin-it-cannot-load.md)). Pi's
+desired-state file leaves that plugin out, with an upstream plugin's
+marketplace, and every other harness installs it as usual. Use it when
+pi-claude-marketplace refuses a plugin's hooks with `{unsupported hooks}`. The
+loaders reject any other harness name, because nothing else reads the field.
+
+`crit-plan-hook` carries crit's `PermissionRequest` plan hook apart from the
+crit skills for this reason. i-have-adhd reaches Pi as the upstream's own Pi
+package in `[agents.pi].packages` instead.
 
 ## On-demand skill library
 

@@ -66,4 +66,10 @@
 {{-     fail (printf "features.tmpl: unknown plugin %q in agent_plugins_off (it is not declared in home/.chezmoidata/agent_plugins.toml)" $name) -}}
 {{-   end -}}
 {{- end -}}
+{{- /* crit's plan hook lives in crit-plan-hook (ADR 0067); a machine without
+       crit does not get the hook either. */ -}}
+{{- $off := default (list) (dig "agent_plugins_off" (list) $f) -}}
+{{- if and (has "crit" $off) (not (has "crit-plan-hook" $off)) -}}
+{{-   $_ := set $f "agent_plugins_off" (append $off "crit-plan-hook") -}}
+{{- end -}}
 {{- $f | toJson -}}

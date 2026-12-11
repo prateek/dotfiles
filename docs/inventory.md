@@ -159,6 +159,7 @@ Retired documents are listed in the [retirement ledger](retired.md).
 | [ADR 0064: The pi viewers share one kit](adr/0064-pi-viewers-share-one-kit.md) | accepted | The acpx and workflow pi viewers are two Specs on one shared Shell in src/pi-viewers/, launched by pi-viewer, with one keymap and per-viewer preferences; their data models stay separate. | [src/pi-viewers/README.md](../src/pi-viewers/README.md) |
 | [ADR 0065 — A machine can keep a plugin off](adr/0065-a-machine-can-keep-a-plugin-off.md) | proposed | A machine names local plugins it does not get in the agent_plugins_off feature; every harness on it uninstalls them, and a CLI that serves only such a plugin is not installed. |  |
 | [ADR 0066: One Slack playbook per machine, chosen at apply](adr/0066-slack-playbook-per-machine.md) | proposed | Each machine renders one Slack playbook, chosen at apply by the slack_playbook feature; the devbox takes its playbook and the internal map from the work overlay, which it now clones like a work Mac. |  |
+| [ADR 0067 — A harness skips a plugin it cannot load](adr/0067-a-harness-skips-a-plugin-it-cannot-load.md) | proposed | A plugin lists the harnesses that cannot load it in unsupported_harnesses; only Pi honors it, by leaving the plugin out of its rendered claude-plugins.json. crit's plan hook moved to its own plugin, and Pi gets i-have-adhd as the upstream's Pi package. |  |
 
 ## Research
 

@@ -4,7 +4,7 @@ doc_type: adr
 summary: "The plugins a machine gets are the same on every harness it selects in agent_clis: the per-client policy flags are gone, Codex installs upstream Claude-format catalogs natively, and local adapters exist only to carry patches we keep. A machine can drop named plugins (ADR 0065)."
 owner: Prateek
 created: 2026-10-20
-updated: 2026-12-08
+updated: 2026-12-11
 related:
   - 0049-official-agent-plugin-marketplaces.md
   - ../plans/agent-marketplace-layout-plan.md
@@ -12,7 +12,8 @@ related:
   - ../references/agent-marketplace.md
   - 0041-agent-clis-single-declaration.md
   - 0065-a-machine-can-keep-a-plugin-off.md
-status_detail: "Refined by ADR 0065 (proposed): a machine keeps the local plugins it names in agent_plugins_off uninstalled, on every harness alike. The body is locked and predates that; where it says every plugin goes to every harness, read every plugin the machine keeps."
+  - 0067-a-harness-skips-a-plugin-it-cannot-load.md
+status_detail: "Refined by ADR 0065 (proposed): a machine keeps the local plugins it names in agent_plugins_off uninstalled, on every harness alike. The body is locked and predates that; where it says every plugin goes to every harness, read every plugin the machine keeps. Where it says the Pi config pins retired official installs disabled, read that Pi leaves them out: its file is rendered whole, and Pi refuses an entry whose marketplace the file does not declare. ADR 0067 (proposed) narrows the rule again: a plugin listing pi in unsupported_harnesses stays out of Pi's file."
 ---
 
 # ADR 0059 — One plugin set for every harness

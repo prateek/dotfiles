@@ -1,5 +1,6 @@
 # Official marketplace registrations. Native clients own their fetched payloads,
-# and every harness installs every entry.
+# and every harness installs every entry except one listed in its
+# unsupported_harnesses (ADR 0067; only "pi" is honored).
 
 [[agent_upstream_plugins]]
 marketplace = "last30days-skill"
@@ -64,15 +65,19 @@ repository = "nextlevelbuilder/ui-ux-pro-max-skill"
 ref = "main"
 default_loaded = false
 
+# Pi refuses its SessionStart hook (matcher startup|resume|clear|compact) and
+# instead installs the upstream's own Pi package, listed in agents.toml; that
+# copy is always on and ignores default_loaded.
 [[agent_upstream_plugins]]
 marketplace = "i-have-adhd"
 plugin = "i-have-adhd"
 repository = "ayghri/i-have-adhd"
 ref = "main"
 default_loaded = true
+unsupported_harnesses = ["pi"]
 
-# Official installs a local adapter replaced. The reconciler uninstalls them and
-# the client configs pin them disabled, because settings merges keep stale keys.
+# Official installs a local adapter replaced. The reconciler uninstalls them, and
+# the Claude config pins them disabled because its settings merge keeps stale keys.
 
 [[retired_agent_upstream_plugins]]
 marketplace = "superpowers-marketplace"

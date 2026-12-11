@@ -67,6 +67,10 @@ packages = [
   "npm:typebox",
   "npm:pi-vim",
   "npm:pi-statusline",
+  # i-have-adhd as the upstream's own Pi package, because Pi cannot load its Claude
+  # plugin (ADR 0067). A Pi package has no disabled state, so the plugin entry's
+  # default_loaded does not reach it: remove this line to take it off Pi.
+  "git:github.com/ayghri/i-have-adhd",
 ]
 retired_packages = ["npm:pi-cursor-sdk"]
 

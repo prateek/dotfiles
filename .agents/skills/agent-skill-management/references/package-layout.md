@@ -29,10 +29,12 @@ Python `__pycache__` entries are omitted from the source fingerprint and all cop
 payload trees without following cache symlinks. Other symlinks are rejected.
 
 Package policy is separate: `home/.chezmoidata/agent_plugins.toml` requires an
-explicit boolean `default_loaded` for every published package, and nothing else.
-Every package goes to every harness ([ADR 0059](../../../../docs/adr/0059-one-plugin-set-for-every-harness.md)),
-unless the machine names it in `agent_plugins_off` in `machines.toml`, which
-uninstalls it there ([ADR 0065](../../../../docs/adr/0065-a-machine-can-keep-a-plugin-off.md)).
+explicit boolean `default_loaded` for every published package. The only other
+key is `unsupported_harnesses = ["pi"]`, for a plugin Pi cannot load; Pi's
+config leaves it out ([ADR 0067](../../../../docs/adr/0067-a-harness-skips-a-plugin-it-cannot-load.md)).
+Every package goes to every harness ([ADR 0059](../../../../docs/adr/0059-one-plugin-set-for-every-harness.md))
+except one it lists there, and unless the machine names it in `agent_plugins_off`
+in `machines.toml`, which uninstalls it there ([ADR 0065](../../../../docs/adr/0065-a-machine-can-keep-a-plugin-off.md)).
 There is no implicit enabled default. Pi and OMP follow the same policy. Cursor
 gets the skills of every default-loaded package as links in `~/.cursor/skills`;
 see [reconciliation](plugin-reconcile.md).

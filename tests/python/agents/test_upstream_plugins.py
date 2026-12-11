@@ -177,6 +177,18 @@ class UpstreamPluginTests(RepoTestCase):
             self.assertIn("on@official", state[agent])
         self.assertEqual(state["claude"]["other@foreign"], {"version": "1.0.0", "enabled": True})
 
+    def test_a_plugin_pi_cannot_load_still_reaches_the_clients_that_can(self):
+        text = self.policy.read_text()
+        self.policy.write_text(text.replace('plugin = "on"\n', 'plugin = "on"\nunsupported_harnesses = ["pi"]\n'))
+        self.reconcile()
+        for agent in ("claude", "codex"):
+            self.assertEqual(json.loads(self.state.read_text())[agent]["on@official"], {"version": "2.0.0", "enabled": True})
+        self.log.unlink()
+        self.policy.write_text(text.replace('plugin = "on"\n', 'plugin = "on"\nunsupported_harnesses = ["claude"]\n'))
+        result = self.reconcile(expected_status=1)
+        self.assertIn(b"unsupported_harnesses for on@official", result.stderr)
+        self.assertFalse(self.log.exists())
+
     def test_a_retired_plugin_cannot_also_be_declared(self):
         with self.policy.open("a") as policy:
             policy.write('\n[[retired_agent_upstream_plugins]]\nmarketplace = "official"\nplugin = "on"\n')

@@ -56,13 +56,29 @@ class Package:
     version: str = ""
 
 
+# Harnesses that honor a plugin's unsupported_harnesses list (ADR 0067). Only Pi's
+# config is rendered per plugin from this field; another name would be ignored.
+UNSUPPORTED_HARNESSES = frozenset({"pi"})
+
+
+def check_unsupported_harnesses(name: str, entry: dict) -> None:
+    value = entry.get("unsupported_harnesses", ["pi"])
+    if (not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value)
+            or len(set(value)) != len(value) or not set(value) <= UNSUPPORTED_HARNESSES):
+        raise ValueError(f"unsupported_harnesses for {name} must be a non-empty list drawn from "
+                         f"{sorted(UNSUPPORTED_HARNESSES)}")
+
+
 def load_policy(path: Path, names: set[str]) -> dict:
     data = tomllib.loads(path.read_text())["agent_plugins"]
     if set(data) != names:
         raise ValueError(f"policy must explicitly cover every published package: {path}")
     for name, entry in data.items():
-        if set(entry) != {"default_loaded"} or type(entry["default_loaded"]) is not bool:
-            raise ValueError(f"invalid activation policy for {name}: expected only an explicit boolean default_loaded")
+        if not {"default_loaded"} <= set(entry) <= {"default_loaded", "unsupported_harnesses"} \
+                or type(entry["default_loaded"]) is not bool:
+            raise ValueError(f"invalid activation policy for {name}: expected an explicit boolean default_loaded "
+                             "and optionally unsupported_harnesses")
+        check_unsupported_harnesses(name, entry)
     return data
 
 
@@ -80,8 +96,8 @@ def load_published_packages(artifact: Path, policy_path: Path = POLICY_PATH) -> 
         packages.append(Package(name, path, manifest.get("interface", {}).get("displayName", name),
                                 # Every published plugin goes to every harness.
                                 {agent: "plugin" for agent in AGENTS},
-                                tuple(SkillSource(name, "local", skill.name, skill) for skill in sorted((path / "skills").iterdir())
-                                      if (skill / "SKILL.md").is_file()), policy[name]["default_loaded"],
+                                tuple(SkillSource(name, "local", skill.name, skill) for skill in skill_dirs(path / "skills")),
+                                policy[name]["default_loaded"],
                                 tuple(iter_package_payloads(path)), manifest["version"]))
     return packages
 
@@ -190,6 +206,11 @@ def iter_package_payloads(package_path: Path) -> Iterable[str]:
             yield kind
 
 
+def skill_dirs(skills: Path) -> list[Path]:
+    """Skill roots under a plugin's skills/; a hooks-only plugin has none."""
+    return [path for path in sorted(skills.iterdir()) if (path / "SKILL.md").is_file()] if skills.is_dir() else []
+
+
 def iter_package_skills(package_path: Path) -> Iterable[SkillSource]:
     package_id = package_path.name
     project = package_path.parents[1]
@@ -200,12 +221,11 @@ def iter_package_skills(package_path: Path) -> Iterable[SkillSource]:
     imports = {item["name"]: item["dependency"] for item in selection.get("skills", [])}
     for item in selection.get("payloads", []):
         if item["target"] == "skills":
-            imports.update({path.name: item["dependency"] for path in published.iterdir()})
-    for path in sorted(published.iterdir()):
-        if (path / "SKILL.md").is_file():
-            dependency = imports.get(path.name)
-            yield SkillSource(package_id, "vendor" if dependency else "local", path.name, path,
-                              selection_path if dependency else package_path / "skills" / path.name, dependency)
+            imports.update({path.name: item["dependency"] for path in skill_dirs(published)})
+    for path in skill_dirs(published):
+        dependency = imports.get(path.name)
+        yield SkillSource(package_id, "vendor" if dependency else "local", path.name, path,
+                          selection_path if dependency else package_path / "skills" / path.name, dependency)
 
 
 def skill_frontmatter(path: Path) -> dict[str, str]:

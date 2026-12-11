@@ -502,6 +502,38 @@ class PluginReconcileTests(PackageTestCase):
         self.reconcile(expected_status=1)
         self.assertFalse(self.log.exists())
 
+    def test_unsupported_harnesses_names_only_harnesses_that_honor_it(self):
+        text = self.policy.read_text()
+        self.policy.write_text(text.replace("[agent_plugins.off]\n", '[agent_plugins.off]\nunsupported_harnesses = ["pi"]\n'))
+        self.reconcile()
+        self.assertEqual(json.loads(self.state.read_text())["claude"]["off@prateek-local"],
+                         {"enabled": False, "version": "1.0.0"})
+        self.log.unlink()
+        for value in ('["codex"]', '[["pi"]]', '"pi"'):
+            with self.subTest(value=value):
+                self.policy.write_text(text.replace("[agent_plugins.off]\n", f"[agent_plugins.off]\nunsupported_harnesses = {value}\n"))
+                result = self.reconcile(expected_status=1)
+                self.assertIn(b"unsupported_harnesses for off", result.stderr)
+                self.assertFalse(self.log.exists())
+
+    def test_a_hooks_only_plugin_installs_and_projects_no_skills(self):
+        hooks = self.packages / "planhook/hooks"
+        hooks.mkdir(parents=True)
+        (hooks / "hooks.json").write_text(json.dumps({"hooks": {"PermissionRequest": [
+            {"matcher": "ExitPlanMode", "hooks": [{"type": "command", "command": "true"}]}]}}))
+        with self.policy.open("a") as policy:
+            policy.write('[agent_plugins.planhook]\ndefault_loaded = true\nunsupported_harnesses = ["pi"]\n')
+        with (self.project / "marketplace.toml").open("a") as catalog:
+            catalog.write('\n[plugins.planhook]\nversion = "1.0.0"\n\n[plugins.planhook.manifest]\n'
+                          'description = "Hook only"\nlicense = "UNLICENSED"\n\n[plugins.planhook.manifest.hooks]\n')
+        self.materialize()
+        self.reconcile()
+        self.cursor_reconcile()
+        state = json.loads(self.state.read_text())
+        for agent in ("claude", "codex"):
+            self.assertEqual(state[agent]["planhook@prateek-local"], {"enabled": True, "version": "1.0.0"})
+        self.assertEqual(sorted(path.name for path in (self.home / ".cursor/skills").iterdir()), ["on-skill"])
+
     def test_cli_failure_names_command_and_stops_later_mutations(self):
         result = self.reconcile(env={"FAKE_PLUGIN_FAIL": "install"}, expected_status=1)
         self.assertIn(b"claude plugin install", result.stderr)

@@ -95,13 +95,21 @@ class AgentCatalogueTests(RepoTestCase):
         self.assertIs(devbox["claude"]["utils-agent@prateek-local"], True)
         self.assertEqual(devbox["claude"], package_policy(off={"slack"}))
         self.assertEqual(devbox["codex"], package_policy(retired=False, off={"slack"}))
-        # Pi renders its file whole and leaves the plugin out; the merged configs pin it disabled.
-        self.assertEqual(devbox["pi"], {name: on for name, on in devbox["claude"].items() if name != "slack@prateek-local"})
+        # Pi renders its file whole and leaves the plugin (and retired installs) out; the merged configs pin it disabled.
+        self.assertEqual(devbox["pi"], {name: on for name, on in package_policy(retired=False, harness="pi").items()
+                                        if name != "slack@prateek-local"})
         self.assertEqual((devbox["hook"], devbox["cli"]), (2, False))
         for machine, data in (("personal", {}), ("devbox", {"machines_local": {"agent_plugins_off": []}})):
             with self.subTest(machine=machine, data=data):
                 on = rendered(machine, **data)
                 self.assertEqual(on["claude"], package_policy())
                 self.assertEqual(on["codex"], package_policy(retired=False))
-                self.assertEqual(on["pi"], on["claude"])
+                self.assertEqual(on["pi"], package_policy(retired=False, harness="pi"))
                 self.assertEqual((on["hook"], on["cli"]), (0, True))
+
+    def test_a_machine_without_crit_also_loses_its_plan_hook(self):
+        data = {"machines_local": {"agent_plugins_off": ["crit"]}}
+        render = lambda path: self.render(path, "personal", data=data).decode()
+        claude = json.loads(render("home/.chezmoitemplates/agent-claude-plugin-settings.json.tmpl"))["enabledPlugins"]
+        self.assertEqual(claude, package_policy(off={"crit", "crit-plan-hook"}))
+        self.assertIn("--off 'crit-plan-hook'", render("home/.chezmoiscripts/run_onchange_after_36-agent-plugins.sh.tmpl"))

@@ -61,9 +61,11 @@ skill name. The upstream reconciler skips cursor-agent.
 
 `reconcile-upstream-agent-plugins` installs every official plugin on every
 client. Codex accepts an upstream snapshot holding either its own catalog or
-Claude's. Entries in `retired_agent_upstream_plugins` are uninstalled from each
-client; the config templates pin them disabled because settings merges keep
-stale keys. Retire an official install there when a kept local adapter replaces
+Claude's. Pi reads its own rendered file, which leaves out an entry listing
+`unsupported_harnesses = ["pi"]` ([ADR 0067](../../../../docs/adr/0067-a-harness-skips-a-plugin-it-cannot-load.md)).
+Entries in `retired_agent_upstream_plugins` are uninstalled from each client;
+the Claude config pins them disabled because its settings merge keeps stale
+keys, and Pi's file, rendered whole, leaves them out. Retire an official install there when a kept local adapter replaces
 it.
 
 ## Roll back a release with a receipt

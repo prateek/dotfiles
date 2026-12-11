@@ -3,7 +3,7 @@
 # or a verbatim [plugins.<name>.manifest]), and its selections from vendor/.
 # The build generates every plugin.json and APM's catalog manifest from this file.
 name = "prateek-local"
-version = "1.3.0"
+version = "1.4.0"
 description = "Reviewed local and curated skills"
 license = "UNLICENSED"
 category = "Productivity"
@@ -221,7 +221,7 @@ version = "1.2.1"
 display_name = "Human Utilities"
 
 [plugins.crit]
-version = "1.0.4"
+version = "1.1.0"
 
 [plugins.crit.manifest]
 description = "crit compatibility skills"
@@ -231,14 +231,26 @@ skills = "./skills/"
 [plugins.crit.manifest.interface]
 displayName = "crit compatibility skills"
 
-[plugins.crit.manifest.hooks]
-
 [[plugins.crit.payloads]]
 dependency = "tomasz-tomczyk/crit/integrations/claude-code"
 path = ".apm/skills"
 target = "skills"
 
-[[plugins.crit.payloads]]
+# crit's plan-mode hook, apart from its skills: Pi cannot load the hook
+# (agent_plugins.toml), and a plugin is the unit a harness installs.
+[plugins.crit-plan-hook]
+version = "1.0.0"
+
+[plugins.crit-plan-hook.manifest]
+description = "crit inline review of plans on plan-mode exit"
+license = "UNLICENSED"
+
+[plugins.crit-plan-hook.manifest.interface]
+displayName = "crit plan review hook"
+
+[plugins.crit-plan-hook.manifest.hooks]
+
+[[plugins.crit-plan-hook.payloads]]
 dependency = "tomasz-tomczyk/crit/integrations/claude-code"
 path = ".apm/hooks"
 target = "hooks"
