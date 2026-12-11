@@ -85,6 +85,10 @@ class AcpxRoutingTests(RepoTestCase):
         policy = self.render_policy("work")
         self.assertEqual(policy["declared"], ["claude-work", "pi-gateway"])
         self.assertNotIn("cursor", self.render_policy("devbox")["declared"])
+        # Only devbox Pi calls Vertex directly.
+        self.assertIn("pi-vertex", self.render_policy("devbox")["declared"])
+        self.assertNotIn("pi-vertex", self.render_policy("devbox", features={"pi_vertex": False})["declared"])
+        self.assertNotIn("pi-vertex", self.render_policy("work")["declared"])
         # The gateway route needs the provider that feature links in.
         self.assertEqual(self.render_policy("work", features={"pi_ai_gateway": False})["declared"],
                          ["claude-work"])
@@ -249,6 +253,27 @@ class AcpxRoutingTests(RepoTestCase):
         self.catalogs.write_text(json.dumps({"pi": {"models": rows}}))
         result = self.cli("refresh", "--catalogs", str(self.catalogs), expected_status=2)
         self.assertEqual(json.loads(result.stdout)["candidates"], {})
+
+    def test_devbox_pi_route_counts_vertex_gemini_as_employer_access_and_launches_through_the_adapter(self):
+        self.render_policy("devbox", agents=["pi"])
+        efforts = {"default_effort": "medium", "efforts": ["low", "medium", "high", "xhigh"]}
+        rows = [{"id": name, "provider": "google-vertex", "access": "paid", **efforts}
+                for name in ("gemini-4-neon", "gemini-4-argon")]
+        snap = self.refresh({"pi-vertex": {"models": rows}})
+        self.assertEqual({(row["id"], row["family"], row["access"]) for row in snap["candidates"].values()
+                          if row["route"] == "pi-vertex"},
+                         {("gemini-4-neon", "gemini", "included"), ("gemini-4-neon", "neon", "included"),
+                          ("gemini-4-argon", "gemini", "included"), ("gemini-4-argon", "argon", "included")})
+        self.decide(snap, {"neon": (("pi-vertex", "gemini-4-neon"), None),
+                           "argon": (("pi-vertex", "gemini-4-argon"), None)})
+        self.commit()
+        chosen = json.loads(self.cli("show", "aneon").stdout)
+        self.assertEqual((chosen["route"], chosen["model"], chosen["native_only"]),
+                         ("pi-vertex", "gemini-4-neon", False))
+        self.assertEqual(chosen["argv"], [
+            "env", "-u", "ACPX_PI_THINKING", "ACPX_PI_MODEL=gemini-4-neon", "ACPX_PI_PROVIDER=google-vertex",
+            "ACPX_PI_THINKING=medium", f"PI_ACP_PI_COMMAND={ROOT / 'scripts/acpx/pi-rpc'}", "PI_TELEMETRY=0", "pi-acp",
+        ])
 
     def test_pi_shim_pins_the_selection_last_and_keeps_it_out_of_pi_environment(self):
         # A session this route launched carries the selection in its environment.

@@ -95,6 +95,11 @@ devbox_orca_tunnel = false
 # overlay's pi/ directory. Laptop only; the gateway needs the corporate network
 # and its token helper.
 pi_ai_gateway = false
+# Pi calls Vertex AI directly for Gemini, with the box's Google credentials,
+# as agentd's pi backend does on a devbox; the acpx pi-vertex route follows it.
+# Devbox only. When the devbox moves to an AI gateway, this gives way to
+# pi_ai_gateway.
+pi_vertex = false
 # Which Slack playbook ~/.agents/docs/slack.md renders. "agent-slack" is the
 # public one (home/.chezmoiassets/agent-slack-base.md): it drives the
 # agent-slack CLI with an imported desktop session. "overlay" takes the playbook
@@ -203,6 +208,7 @@ git_config_xdg = true
 private_overlay = true
 slack_playbook = "overlay"
 agent_clis = ["claude", "omp", "pi"]
+pi_vertex = true
 # The agent-slack CLI cannot get credentials here: no Slack desktop app or browser.
 agent_plugins_off = ["slack"]
 

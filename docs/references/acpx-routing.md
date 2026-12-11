@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Machine model discovery, agent-selected capability shortcuts, native delegation, access policy, and cache diagnostics."
 created: 2026-09-22
-updated: 2026-12-09
+updated: 2026-12-11
 related:
   - ../research/cursor-acp-model-selection.md
   - ../adr/0056-agent-selected-model-routing.md
@@ -64,7 +64,10 @@ its authenticated model runtime and reports whether its actual credential uses
 subscription access. On work machines Pi's `aigw-gpt` provider, which reaches
 GPT and Gemini through the employer's AI gateway, is an employer route too, and
 its rows count as included. The `pi_ai_gateway` feature links that provider's
-`~/.pi/agent/models.json` from the work overlay. Omp's OpenAI subscription provider (`openai-codex`) is
+`~/.pi/agent/models.json` from the work overlay. On a devbox, where agentd's
+pi backend also calls Vertex directly, Pi's `google-vertex` provider is the
+employer route for Gemini under the `pi_vertex` feature, authenticated from the
+Google credentials, project, and location the workstation exports. Omp's OpenAI subscription provider (`openai-codex`) is
 separated from its metered `openai` API provider.
 
 Omp's Anthropic subscription classification remains incomplete. Its model JSON
@@ -129,7 +132,7 @@ Claude. Existing provider configuration and credentials remain externally owned.
   refresh disabled and disables Pi telemetry. Its installed runtime supplies
   supported/default thinking. The generic Pi route is native-only, so its
   candidates require compatible native delegation. The work `pi-gateway` route
-  launches through `pi-acp`. The adapter passes Pi no model flags, so it starts
+  and the devbox `pi-vertex` route launch through `pi-acp`. The adapter passes Pi no model flags, so it starts
   `~/.agents/bin/pi-rpc` ([source](../../scripts/acpx/pi-rpc)), which adds the
   selected provider, model, and thinking level. `pi update --models` refreshes
   the cached catalog that discovery reads. The gateway needs the corporate
@@ -137,6 +140,8 @@ Claude. Existing provider configuration and credentials remain externally owned.
   launch first connects to the gateway host and runs the provider's token
   command, discarding the token. It refuses off the network or when the
   helper fails, which usually means `~/.claude/aigw-token --setup` is due.
+  The devbox route runs no launch check: the workstation keeps its Google
+  credentials current.
 - Gemini introspects `gemini --acp` where available. Discovery disables telemetry
   and traces and requires usage statistics already disabled in user settings.
   The included route requires an `oauth-personal` login and clears API-key

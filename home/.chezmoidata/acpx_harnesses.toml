@@ -122,6 +122,22 @@ catalog = "pi"
 credential_check = "pi-gateway"
 env = { PI_TELEMETRY = "0" }
 
+# On a devbox Pi calls Vertex AI for Gemini directly, as agentd's pi backend
+# does there, so the route follows the pi_vertex feature. Pi reads the box's
+# Google credentials, project, and location from the environment the
+# workstation exports, so the route keeps them and adds nothing.
+[acpx_harnesses.routes.pi-vertex]
+agent = "pi"
+feature = "pi_vertex"
+employer = true
+harness = "pi"
+access = "provider"
+providers = ["google-vertex"]
+families = ["gemini", "neon", "argon", "carbon", "hydrogen"]
+requires = ["pi", "node", "pi-acp"]
+catalog = "pi"
+env = { PI_TELEMETRY = "0" }
+
 [acpx_harnesses.routes.gemini]
 agent = "gemini"
 harness = "gemini"

@@ -296,7 +296,8 @@ final result, follow its [recovery procedure](references/harness-lanes.md#recove
   through `pi-acp`, with a shim that pins the provider, model, and thinking
   level. That route refuses to launch off the corporate network or when the
   gateway's token helper fails; ask the user to connect, or to run
-  `~/.claude/aigw-token --setup` in a terminal. Gemini uses `gemini --acp`
+  `~/.claude/aigw-token --setup` in a terminal. On a devbox Pi's Vertex route
+  serves Gemini the same way, with no launch check. Gemini uses `gemini --acp`
   when compatible.
 - Claude ACP sees user plugin skills only when
   `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` reaches its shell environment.
