@@ -275,6 +275,33 @@ class AcpxRoutingTests(RepoTestCase):
             "ACPX_PI_THINKING=medium", f"PI_ACP_PI_COMMAND={ROOT / 'scripts/acpx/pi-rpc'}", "PI_TELEMETRY=0", "pi-acp",
         ])
 
+    def test_unranked_gemini_family_leaves_per_model_shortcuts_working_until_a_sourced_pick(self):
+        # The gateway catalog names Gemini models without capability metadata.
+        self.render_policy("work")
+        names = ("gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.8-flash")
+        snap = self.refresh({"pi-gateway": {"models": [
+            {"id": name, "provider": "aigw-gpt", "default_effort": "medium",
+             "efforts": ["low", "medium", "high"]} for name in names]}})
+        per_model = {family: (("pi-gateway", f"gemini-4-{family}"), None)
+                     for family in ("argon", "carbon", "hydrogen", "neon")}
+        decision = self.decide(snap, per_model | {"gemini": (None, None)})
+        decision["families"]["gemini"]["current_error"] = "Capability ordering not established"
+        self.selection.write_text(json.dumps(decision))
+        self.commit()
+        self.assertIn(b"Capability ordering not established", self.cli("show", "agemini", expected_status=2).stderr)
+        self.assertEqual(json.loads(self.cli("show", "acarbon").stdout)["model"], "gemini-4-carbon")
+        decision = self.decide(snap, per_model | {"gemini": (("pi-gateway", "gemini-4-carbon"),
+                                                              ("pi-gateway", "gemini-4-neon"))})
+        decision["families"]["gemini"]["sources"] = ["https://aistudio.google.com/docs/models"]
+        self.selection.write_text(json.dumps(decision))
+        self.commit()
+        report = json.loads(self.report.read_text())["shortcuts"]
+        self.assertEqual({alias: report[alias]["model"] for alias in ("agemini", "pgemini", "acarbon", "aneon")},
+                         {"agemini": "gemini-4-carbon", "pgemini": "gemini-4-neon",
+                          "acarbon": "gemini-4-carbon", "aneon": "gemini-4-neon"})
+        self.assertEqual(report["agemini"]["argv"], report["acarbon"]["argv"])
+        self.assertEqual(report["ageminix"]["effective_effort"], "high")
+
     def test_pi_shim_pins_the_selection_last_and_keeps_it_out_of_pi_environment(self):
         # A session this route launched carries the selection in its environment.
         for name in ("ACPX_PI_PROVIDER", "ACPX_PI_MODEL", "ACPX_PI_THINKING", "PI_ACP_PI_COMMAND"):
@@ -761,8 +788,13 @@ for line in sys.stdin:
         prefix = self.work / "claude-install"
         binary = prefix / "node_modules/.bin/claude-agent-acp"
         binary.parent.mkdir(parents=True)
-        binary.write_text('#!/bin/sh\necho "launched $ANTHROPIC_MODEL"\n')
+        binary.write_text('#!/bin/sh\necho "launched $ANTHROPIC_MODEL on $CLAUDE_CODE_EXECUTABLE"\n')
         binary.chmod(0o700)
+        # The native Claude Code knows a newer Fable than the SDK's vendored CLI.
+        native = self.home / ".local/bin/claude"
+        native.parent.mkdir(parents=True)
+        native.write_text('#!/bin/sh\necho claude-fable-5-2\n')
+        native.chmod(0o700)
         adapter = prefix / "node_modules/@agentclientprotocol/claude-agent-acp"
         adapter.mkdir(parents=True)
         (adapter / "package.json").write_text('{"name":"@agentclientprotocol/claude-agent-acp"}')
@@ -770,6 +802,7 @@ for line in sys.stdin:
         sdk.mkdir(parents=True)
         (sdk / "package.json").write_text('{"type":"module","main":"index.js"}')
         (sdk / "index.js").write_text('''
+import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 const accounts = {
@@ -786,7 +819,8 @@ export function query({ options }) {
     accountInfo: async () => options.settingSources.includes('project') && options.settingSources.includes('local') &&
       existsSync(join(options.cwd, '.claude/settings.local.json'))
       ? accounts.api : accounts[process.env.AUTH_KIND ?? 'subscription'],
-    supportedModels: async () => [{value:'fable', resolvedModel:'claude-fable-5-1',
+    supportedModels: async () => [{value:'fable', resolvedModel: options.pathToClaudeCodeExecutable
+      ? execFileSync(options.pathToClaudeCodeExecutable).toString().trim() : 'claude-fable-5-1',
       description:'Research flagship', supportsEffort:true, supportedEffortLevels:['medium','high']}],
     close() {},
   };
@@ -800,7 +834,7 @@ export function query({ options }) {
         result = self.cli("refresh", env=env)
         candidate = next(iter(json.loads(result.stdout)["candidates"].values()))
         self.assertEqual((candidate["description"], candidate["access"]), ("Research flagship", "included"))
-        self.decide(json.loads(result.stdout), {"fable": (("claude", "claude-fable-5-1"), None)})
+        self.decide(json.loads(result.stdout), {"fable": (("claude", "claude-fable-5-2"), None)})
         self.commit()
         result = self.cli("run", "afable", env=env | {"AUTH_KIND": "api"}, expected_status=2)
         self.assertIn(b"access source changed", result.stderr)
@@ -836,14 +870,15 @@ export function query({ options }) {
                                   expected_status=2)
                 self.assertIn("account access source", json.loads(result.stdout)["problems"]["claude-work"])
         snap = json.loads(self.cli("refresh", env=env | {"AUTH_KIND": "gateway"}).stdout)
-        self.decide(snap, {"fable": (("claude-work", "claude-fable-5-1"), None)})
+        self.decide(snap, {"fable": (("claude-work", "claude-fable-5-2"), None)})
         self.commit()
         argv = json.loads(self.report.read_text())["shortcuts"]["afable"]["argv"]
         self.assertEqual([arg for arg in argv if "CLAUDE_CODE_USE_VERTEX" in arg], [])
         for employer_account in ("gateway", "vertex"):
             with self.subTest(launch=employer_account):
                 result = self.cli("run", "afable", env=env | {"AUTH_KIND": employer_account})
-                self.assertEqual(result.stdout, b"launched claude-fable-5-1\n")
+                self.assertEqual(result.stdout.decode(),
+                                 f"launched claude-fable-5-2 on {self.home}/.local/bin/claude\n")
         result = self.cli("run", "afable", env=env | {"AUTH_KIND": "subscription"}, expected_status=2)
         self.assertIn(b"access source changed", result.stderr)
         self.assertEqual(result.stdout, b"")

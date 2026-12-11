@@ -99,7 +99,13 @@ Claude. Existing provider configuration and credentials remain externally owned.
   ambient API/backend overrides. Credential metadata distinguishes ChatGPT
   subscription access from stored API keys; external launch rechecks that source.
 - Claude uses the adapter's installed SDK for concrete model IDs, descriptions,
-  aliases, and supported effort. Missing default effort can be established by
+  aliases, and supported effort, driving the native Claude Code at
+  `~/.local/bin/claude` ([ADR 0029](../adr/0029-claude-code-native-installer.md))
+  rather than the CLI vendored with that SDK. Launch sets
+  `CLAUDE_CODE_EXECUTABLE` to the same launcher. The vendored CLI updates only
+  with the adapter and lags the native one; on 2026-12-11 the adapter's
+  2.1.296 still resolved `fable` to Fable 5.1 while the native 2.1.345
+  resolved it to Fable 5.2. Missing default effort can be established by
   the calling agent from version-matched configuration/docs and recorded with
   sources. Launch pins both the exact ID and its backing alias and clears
   ambient API credentials. The employer route leaves the provider to the user's

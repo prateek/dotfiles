@@ -198,7 +198,7 @@ dependency = "stablyai/agent-slack/skills/agent-slack"
 path = "."
 
 [plugins.utils-agent]
-version = "1.26.2"
+version = "1.26.3"
 display_name = "Agent Utilities"
 
 [[plugins.utils-agent.skills]]

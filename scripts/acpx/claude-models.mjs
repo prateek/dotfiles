@@ -17,10 +17,12 @@ let finish;
 const wait = new Promise((resolve) => { finish = resolve; });
 const accountOnly = process.argv.includes("--account-only");
 const employer = process.argv.includes("--employer");
+// The native Claude Code that launch also runs; the SDK's vendored CLI lags it.
+const cli = process.argv.includes("--cli") ? process.argv[process.argv.indexOf("--cli") + 1] : undefined;
 const session = query({
   prompt: (async function* () { await wait; })(),
   options: { cwd: process.cwd(), settingSources: accountOnly ? ["user", "project", "local"] : ["user"],
-    persistSession: false, tools: [], mcpServers: {} },
+    persistSession: false, tools: [], mcpServers: {}, pathToClaudeCodeExecutable: cli },
 });
 try {
   const account = await session.accountInfo();
