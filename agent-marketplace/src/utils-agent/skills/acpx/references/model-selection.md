@@ -44,11 +44,20 @@ Choose current and previous models for each family with sufficient evidence:
    is missing, consult installed version-matched harness configuration/docs and
    supply a sourced `current_default_effort` or `previous_default_effort` if
    established. Preserve unknown defaults; never invent a medium default.
+   Claude's SDK reports supported levels but no default; the Claude routes run
+   the native Claude Code, whose
+   [model configuration page](https://code.claude.com/docs/en/model-config)
+   states each model's default effort.
 4. If capability ordering is unclear, consult current producer documentation or
    [Artificial Analysis](https://artificialanalysis.ai). Match exact model/version
    and comparable benchmark/effort conditions. Record URLs and the evidence used;
    price, menu order, release numbers, and model names alone are insufficient.
    A conflicting or ambiguous ranking remains explicitly unresolved.
+   Pi catalogs carry only display names, so a Gemini ranking needs Google's
+   [model overview](https://aistudio.google.com/docs/models), which describes
+   each current model and marks deprecated ones. When the session's web search
+   or fetch tool fails, try another fetch tool the session offers before leaving
+   a ranking unresolved.
 
 Create a JSON selection file outside the repo. This schematic is a format guide;
 replace every key and source with actual snapshot evidence:

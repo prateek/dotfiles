@@ -23,7 +23,7 @@ import urllib.parse
 LEGACY_ALIASES = {"agpt", "agptx", "agptw", "aopus", "aopusx", "afable", "afablex", "agemini"}
 # Reports bake launch argv at commit time; bump this when launch() changes that
 # contract so an existing selection is re-made instead of executed as cached.
-LAUNCH_VERSION = 2
+LAUNCH_VERSION = 3
 
 
 class RoutingError(Exception):
@@ -193,7 +193,14 @@ def codex_models(route):
     return [dict(row, access=access) for row in models.values()]
 
 
-def claude_models(route, account_only=False):
+def claude_cli(home):
+    """The native Claude Code launcher (ADR 0029) that discovery and launch both
+    run. The CLI vendored with the adapter's SDK lags it and resolves aliases such
+    as `fable` to an older model."""
+    return str(Path(home) / ".local/bin/claude")
+
+
+def claude_models(route, home, account_only=False):
     executable = Path(shutil.which("claude-agent-acp")).resolve()
     if executable.name == "mise" or "shims" in executable.parts:
         executable = Path(command(["mise", "which", "claude-agent-acp"]).strip()).resolve()
@@ -202,7 +209,10 @@ def claude_models(route, account_only=False):
         helper = Path(__file__).resolve().parents[1] / "lib/acpx/claude-models.mjs"
     env = route_environment(route)
     env["ACPX_CLAUDE_INCLUDE_USER_SETTINGS"] = "1"
-    argv = ["node", str(helper), str(executable)]
+    cli = claude_cli(home)
+    if not os.access(cli, os.X_OK):
+        raise RoutingError(f"native Claude Code is not installed at {cli}")
+    argv = ["node", str(helper), str(executable), "--cli", cli]
     if route.get("employer"):
         argv.append("--employer")
     if account_only:
@@ -363,7 +373,7 @@ def discover(policy):
             elif source == "codex":
                 models = codex_models(route)
             elif source == "claude":
-                models = claude_models(route)
+                models = claude_models(route, policy["home"])
             elif source == "cursor":
                 models = cursor_models(route, cursor_config_dir(name))
             elif source == "pi":
@@ -435,7 +445,7 @@ def launch(policy, model, effort, family):
         command_argv = ["codex-acp"]
     elif harness == "claude":
         env.update(ANTHROPIC_MODEL=model["id"], CLAUDE_CODE_DISABLE_FAST_MODE="1",
-                   ACPX_CLAUDE_INCLUDE_USER_SETTINGS="1")
+                   ACPX_CLAUDE_INCLUDE_USER_SETTINGS="1", CLAUDE_CODE_EXECUTABLE=claude_cli(policy["home"]))
         unset.add("CLAUDE_CODE_EFFORT_LEVEL")
         if effort:
             env["CLAUDE_CODE_EFFORT_LEVEL"] = effort
@@ -694,7 +704,7 @@ def main():
         if external["harness"] == "codex":
             current_access = codex_access()
         elif external["harness"] == "claude":
-            current_access = claude_models(external, account_only=True)
+            current_access = claude_models(external, policy["home"], account_only=True)
         elif external["harness"] == "gemini":
             check_gemini_access(Path.cwd())
         if external.get("credential_check") == "pi-gateway":
