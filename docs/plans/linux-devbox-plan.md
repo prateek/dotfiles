@@ -56,10 +56,18 @@ and credential settings win.
   `~/dotfiles/scripts/devbox/onstart`. The dotfiles own everything after that.
 - The first apply runs only when no completion marker exists. The script writes
   the marker after a successful apply. Later boots run only the Orca reconciler.
-  Updates are manual, with `chezmoi update`. The boot hook kills the onstart
+  The boot hook kills the onstart
   process group after 10 minutes, so the first apply and the Orca reconcile
   both detach with `setsid` and log under `~/.local/state/dotfiles/`. The first
   apply holds a `flock`, so a boot during it changes nothing.
+- Updates run daily at 08:30 UTC from the user crontab: `onstart --update`
+  runs `chezmoi --no-tty update`, logging to
+  `~/.local/state/dotfiles/devbox-update.log`, before the reconciler's 09:00
+  start, so that start runs the updated reconciler. A stop/start discards the
+  crontab, so every boot schedules the entry again. The update skips until the
+  first apply has finished and takes the first apply's `flock`, so no two
+  applies overlap. A target edited on the box stops the update at chezmoi's
+  overwrite prompt, which has no terminal to answer it; the log shows it.
 - Tools come from Homebrew and mise, as on the Macs. The devbox selects only
   the `devbox` group: the formulae agent sessions ran in a 60-day measurement,
   nothing more. mise config is identical on every machine type. Casks, Mac App

@@ -9,15 +9,21 @@ set -euo pipefail
 # boots only start headless Orca, also detached: a stop/start discards /usr,
 # so start reinstalls the package. DEVBOX_ORCA_HEADLESS_ENABLED=false stops it
 # instead; the devbox platform sets no such variable, so unset means start.
-# Updates are manual (`chezmoi update`). See docs/plans/linux-devbox-plan.md.
+# Every boot also schedules a daily `chezmoi update` in cron, since a stop/start
+# discards the crontab too. See docs/plans/linux-devbox-plan.md.
 
 dotfiles_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/dotfiles"
 marker="$state_dir/devbox-first-apply.done"
+# Held by the first apply and by every update, so no two applies overlap.
 lock="$state_dir/devbox-first-apply.lock"
 log="$state_dir/devbox-first-apply.log"
 orca_log="$state_dir/devbox-orca.log"
+update_log="$state_dir/devbox-update.log"
 reconciler="$HOME/.local/bin/orca-devpod-reconcile"
+# Before the reconciler's 09:00 start, so that start runs the updated reconciler.
+readonly UPDATE_SCHEDULE="30 8 * * *"
+readonly UPDATE_TAG="# devbox dotfiles daily update"
 
 say() {
   printf 'devbox onstart: %s\n' "$*" >&2
@@ -37,6 +43,44 @@ reconcile_orca() {
     [[ -x "$reconciler" ]] || die "$reconciler is missing; the first apply should have installed it"
     "$reconciler" start
   fi
+}
+
+# Replaces this script's crontab entry and keeps the others. A crontab that
+# cannot be read is left untouched, and the boot goes on without the schedule.
+schedule_update() {
+  local current="" errors shell command
+
+  command -v crontab >/dev/null 2>&1 || { say "crontab not found; the daily update is not scheduled"; return 0; }
+  errors="$(mktemp)"
+  if ! current="$(crontab -l 2>"$errors")"; then
+    if [[ "$(<"$errors")" != *"no crontab for"* ]]; then
+      say "cannot read the crontab, so the daily update is not scheduled: $(<"$errors")"
+      rm -f "$errors"
+      return 0
+    fi
+    current=""
+  fi
+  rm -f "$errors"
+  current="$(grep -vF "$UPDATE_TAG" <<<"$current" || true)"
+
+  # Through the login shell, so the update sees the login PATH and Homebrew.
+  shell="$(getent passwd "$(id -un)" | cut -d: -f7 || true)"
+  [[ -x "$shell" ]] || shell=/bin/bash
+  command="$(printf '%q --update' "$dotfiles_dir/scripts/devbox/onstart")"
+  printf '%s\n' ${current:+"$current"} \
+    "$(printf '%s %q -lc %q >>%q 2>&1 %s' "$UPDATE_SCHEDULE" "$shell" "$command" "$update_log" "$UPDATE_TAG")" |
+    crontab -
+}
+
+# Pulls the dotfiles and applies them, once the first apply has finished.
+update() {
+  [[ -e "$marker" ]] || die "the first apply has not finished; not updating"
+  exec 9>"$lock"
+  flock -n 9 || { say "another apply holds $lock; skipping this update"; return 0; }
+  say "update started $(date -u +%FT%TZ)"
+  chezmoi --no-pager --no-tty update 9>&- </dev/null
+  exec 9>&-
+  say "update finished $(date -u +%FT%TZ)"
 }
 
 first_apply() {
@@ -61,6 +105,7 @@ mkdir -p "$state_dir"
 case "${1:-}" in
   --first-apply) first_apply; exit ;;
   --reconcile-orca) reconcile_orca; exit ;;
+  --update) update; exit ;;
 esac
 
 detach() {
@@ -68,6 +113,8 @@ detach() {
   setsid "$0" "$1" >>"$2" 2>&1 </dev/null &
 }
 
+# A failed schedule must not keep Orca from starting.
+schedule_update || say "could not schedule the daily update"
 if [[ -e "$marker" ]]; then
   detach --reconcile-orca "$orca_log"
   say "Orca reconcile detached; follow $orca_log"

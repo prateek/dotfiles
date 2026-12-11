@@ -12,6 +12,18 @@ setup() {
   stub flock '[[ -z "${STUB_LOCK_HELD:-}" ]] || exit 1; shift 2; [[ $# -eq 0 ]] || "$@"'
   stub setsid ''
   stub "$HOME/.local/bin/orca-devpod-reconcile" ''
+  export CRONTAB_FILE="$FIXTURE/crontab"
+  stub crontab '[[ -z "${CRONTAB_BROKEN:-}" ]] || { echo "crontab: cannot read the spool" >&2; exit 1; }
+case "$1" in
+  -l) cat "$CRONTAB_FILE" 2>/dev/null || { echo "no crontab for me" >&2; exit 1; } ;;
+  -) cat >"$CRONTAB_FILE" ;;
+esac'
+  stub getent 'echo "me:x:1000:1000::/home/me:/bin/bash"'
+}
+
+# The calls a boot makes besides locking and scheduling the daily update.
+boot_calls() {
+  grep -Ev '^(flock|crontab|getent) ' "$ONSTART_LOG"
 }
 
 # Each stub records its name and arguments, then runs its body.
@@ -31,12 +43,12 @@ wait_for_log() {
   return 1
 }
 
-@test "The first boot detaches the first apply and touches nothing else" {
+@test "The first boot detaches the first apply and starts nothing else" {
   run_bash 0 "$script"
   assert_success
   [[ "$stderr" == *"first apply detached; follow $state/devbox-first-apply.log"* ]]
   wait_for_log "setsid $script --first-apply"
-  run grep -v '^flock ' "$ONSTART_LOG"
+  run boot_calls
   assert_output "setsid $script --first-apply"
 }
 
@@ -44,7 +56,7 @@ wait_for_log() {
   STUB_LOCK_HELD=1 run_bash 0 "$script"
   assert_success
   [[ "$stderr" == *"first apply still running"* ]]
-  run grep -v '^flock ' "$ONSTART_LOG"
+  run boot_calls
   assert_failure
 }
 
@@ -80,6 +92,55 @@ wait_for_log() {
   DEVBOX_ORCA_HEADLESS_ENABLED=false run_bash 0 "$script"
   assert_success
   wait_for_log "orca-devpod-reconcile stop"
-  run grep -v '^flock ' "$ONSTART_LOG"
+  run boot_calls
   assert_output $'setsid '"$script"$' --reconcile-orca\norca-devpod-reconcile start\nsetsid '"$script"$' --reconcile-orca\norca-devpod-reconcile stop'
+}
+
+@test "Every boot schedules one daily update beside other cron entries" {
+  printf '0 9 * * * orca-job\n' >"$CRONTAB_FILE"
+  run_bash 0 "$script"
+  run_bash 0 "$script"
+  run grep -c 'devbox dotfiles daily update' "$CRONTAB_FILE"
+  assert_output 1
+  run grep -c 'orca-job' "$CRONTAB_FILE"
+  assert_output 1
+
+  # The entry runs the update through the login shell and logs it.
+  entry="$(grep 'devbox dotfiles daily update' "$CRONTAB_FILE")"
+  [[ "$entry" == "30 8 * * * /bin/bash -lc "* ]]
+  mkdir -p "$state"
+  touch "$state/devbox-first-apply.done"
+  : >"$ONSTART_LOG"
+  # The login shell would drop the stubs from PATH here.
+  run_without_reporting_fds 0 sh -c "bash -c ${entry#30 8 \* \* \* /bin/bash -lc }"
+  assert_success
+  run grep -Fx 'chezmoi --no-pager --no-tty update' "$ONSTART_LOG"
+  assert_success
+  run cat "$state/devbox-update.log"
+  assert_output --partial "update finished"
+}
+
+@test "A crontab that cannot be read does not keep Orca from starting" {
+  stub setsid 'exec "$@"'
+  mkdir -p "$state"
+  touch "$state/devbox-first-apply.done"
+  CRONTAB_BROKEN=1 run_bash 0 "$script"
+  assert_success
+  [[ "$stderr" == *"cannot read the crontab, so the daily update is not scheduled: crontab: cannot read the spool"* ]]
+  wait_for_log "orca-devpod-reconcile start"
+  run grep -c '^crontab -$' "$ONSTART_LOG"
+  assert_output 0
+}
+
+@test "The update waits for the first apply and never overlaps another apply" {
+  run_bash 1 "$script" --update
+  [[ "$stderr" == *"the first apply has not finished; not updating"* ]]
+
+  mkdir -p "$state"
+  touch "$state/devbox-first-apply.done"
+  STUB_LOCK_HELD=1 run_bash 0 "$script" --update
+  assert_success
+  [[ "$stderr" == *"another apply holds $state/devbox-first-apply.lock; skipping this update"* ]]
+  run grep '^chezmoi ' "$ONSTART_LOG"
+  assert_failure
 }
