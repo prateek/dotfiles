@@ -40,3 +40,10 @@ Skills: `utils-agent:orca-cli`.
 - In pi on a Mac, after `/claude:plugin apply`: the `agent-slack` skill loads.
 
 Skills: `agent-skill-management`, `chezmoi-management`.
+
+## 2026-12-11: devbox daily dotfiles update (c3f5084a, docs/plans/linux-devbox-plan.md)
+
+- On `prateek-devbox-orca-1` after any 08:30 UTC: `~/.local/state/dotfiles/devbox-update.log` has an "update finished" line from that day, and `git -C ~/dotfiles rev-parse HEAD` matches origin/master as of then.
+- After the box's next stop/start: `crontab -l` lists the `devbox dotfiles daily update` and `orca-devpod-reconcile daily update` entries, and `~/.local/state/dotfiles/devbox-orca.log` ends in `ready on remote port 6768`.
+
+Skills: `chezmoi-management`.
