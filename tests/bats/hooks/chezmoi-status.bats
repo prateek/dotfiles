@@ -58,7 +58,11 @@ STUB
   assert_success
   run_without_reporting_fds 0 chezmoi "${chezmoi_args[@]}" status --exclude=externals
   assert_success
-  assert_output ''
+  # Script 06 pulls the externals and script 42 reconciles Pi's gateway links
+  # on every apply by design, so status always lists them; nothing else may be
+  # pending after one apply.
+  pending="$(grep -v -x -E '[[:space:]]*R \.chezmoiscripts/(06-refresh-externals|42-pi-gateway-links)\.sh' <<<"$output" || true)"
+  assert_equal "$pending" ''
   [ -z "$stderr" ]
   [ "$(cat "$FIXTURE/scratch-registrations")" = "$HOME/code/scratch" ]
   [ ! -s "$FIXTURE/unexpected.calls" ]
