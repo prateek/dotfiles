@@ -316,7 +316,8 @@ def check_gemini_access(cwd=None):
 def check_pi_gateway(route, env):
     """Refuse a launch that would fail mid-run: off the corporate network, or without a gateway token."""
     path = Path(env.get("PI_CODING_AGENT_DIR") or Path(env.get("HOME", Path.home())) / ".pi/agent") / "models.json"
-    fix = "the pi_ai_gateway feature links it from the work overlay on `chezmoi apply`"
+    fix = ("`chezmoi apply` links it, from the work overlay under pi_ai_gateway "
+           "or from agentd's pi homes under pi_agentd_gateway")
     try:
         providers = read_json(path).get("providers")
     except (OSError, ValueError, RoutingError) as error:

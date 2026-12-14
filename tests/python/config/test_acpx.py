@@ -89,6 +89,11 @@ class AcpxRoutingTests(RepoTestCase):
         self.assertIn("pi-vertex", self.render_policy("devbox")["declared"])
         self.assertNotIn("pi-vertex", self.render_policy("devbox", features={"pi_vertex": False})["declared"])
         self.assertNotIn("pi-vertex", self.render_policy("work")["declared"])
+        # Devbox Pi reaches the gateway through the provider agentd configures.
+        self.assertIn("pi-agentd-gateway", self.render_policy("devbox")["declared"])
+        self.assertNotIn("pi-agentd-gateway", self.render_policy("work")["declared"])
+        self.assertNotIn("pi-agentd-gateway",
+                         self.render_policy("devbox", features={"pi_agentd_gateway": False})["declared"])
         # The gateway route needs the provider that feature links in.
         self.assertEqual(self.render_policy("work", features={"pi_ai_gateway": False})["declared"],
                          ["claude-work"])
@@ -357,7 +362,30 @@ print(sorted(key for key in os.environ if key.startswith('ACPX_PI_') or key == '
         self.assertIn(b"corporate network", result.stderr)
         self.assertEqual(result.stdout, b"")
 
-    def test_family_without_a_previous_shortcut_needs_only_a_current_choice(self):
+    def test_devbox_gateway_launch_checks_the_provider_agentd_links(self):
+        self.render_policy("devbox")
+        snap = self.refresh({"pi-agentd-gateway": {"models": [
+            {"id": "gpt-6.2-astra", "provider": "aigw", "default_effort": "medium",
+             "efforts": ["low", "medium", "high", "xhigh"]}]}})
+        self.assertEqual({row["access"] for row in snap["candidates"].values()}, {"included"})
+        self.decide(snap, {"gpt": (("pi-agentd-gateway", "gpt-6.2-astra"), None)})
+        self.commit()
+        selected = json.loads(self.cli("show", "agptx").stdout)
+        self.assertIn("ACPX_PI_PROVIDER=aigw", selected["argv"])
+        env = self.fake_binary("pi-acp", "print('launched')\n")
+        models = self.home / ".pi/agent/models.json"
+        models.parent.mkdir(parents=True)
+        result = self.cli("run", "agptx", env=env, expected_status=2)
+        self.assertIn(b"pi_agentd_gateway", result.stderr)
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+        models.write_text(json.dumps({"providers": {"aigw": {
+            "baseUrl": f"https://127.0.0.1:{listener.getsockname()[1]}/v1",
+            "apiKey": "!printf secret-gateway-token"}}}))
+        result = self.cli("run", "agptx", env=env)
+        self.assertEqual(result.stdout, b"launched\n")
+        self.assertNotIn(b"secret-gateway-token", result.stderr)
+
         self.render_policy("work")
         snap = self.refresh({"pi-gateway": {"models": [
             {"id": "gemini-4-neon", "provider": "aigw-gpt", "default_effort": "medium", "efforts": ["medium", "high"]}]}})

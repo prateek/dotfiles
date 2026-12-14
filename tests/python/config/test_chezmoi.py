@@ -135,6 +135,53 @@ class ChezmoiConfigTests(RepoTestCase):
             with self.subTest(data=data):
                 self.assertEqual(linked(data), [])
 
+    def test_devbox_pi_links_the_gateway_models_agentd_generates_while_agentd_has_them(self):
+        overlay = {"repo": "git@github.com:dayjob/work.git", "subdir": "me/dotfiles"}
+        devbox = {"machine_type": "devbox", "work_overlay": overlay}
+        target = ".pi/agent/models.json"
+        homes = self.home / "agentd/homes"
+        # agentd writes no models.json while its gateway is off.
+        (homes / "ondemand/.pi/agent").mkdir(parents=True)
+        self.assertNotIn(target, self.managed(devbox))
+        for name in ("reviewer", "foundry"):
+            (homes / name / ".pi/agent").mkdir(parents=True)
+            (homes / name / ".pi/agent/models.json").write_text('{"providers": {"aigw": {}}}\n')
+        self.assertIn(target, self.managed(devbox))
+        self.assertEqual(self.cat(devbox, target).decode().strip(),
+                         str(homes / "foundry/.pi/agent/models.json"))
+        self.assertNotIn(".pi/agent/extensions/no-bedrock.ts", self.managed(devbox))
+        self.assertNotIn(target, self.managed(devbox | {"machines_local": {"pi_agentd_gateway": False}}))
+        # The work laptop's overlay link is unchanged by agentd homes on the box.
+        work = {"machine_type": "work", "work_overlay": overlay}
+        self.assertEqual(self.cat(work, target).decode().strip(),
+                         str(self.home / ".local/share/dotfiles/work-overlay/me/dotfiles/pi/models.json"))
+
+    def test_devbox_keeps_agentd_models_through_the_overlay_review_and_drops_them_once_gone(self):
+        overlay = {"repo": "git@github.com:dayjob/work.git", "subdir": "me/dotfiles"}
+        generated = self.home / "agentd/homes/foundry/.pi/agent/models.json"
+        generated.parent.mkdir(parents=True)
+        generated.write_text(json.dumps({"providers": {"aigw": {
+            "baseUrl": "https://gateway.example/v1", "apiKey": "!droidcli ai-gateway token"}}}))
+        # The devbox has the overlay too, whose upstream models.json the laptop reviews.
+        pi = self.home / ".local/share/dotfiles/work-overlay/me/dotfiles/pi"
+        pi.mkdir(parents=True)
+        (pi / "models.json").symlink_to("../../../team/pi/models.json")
+        (pi / "reviewed.json").write_text('{"commands": [], "hosts": []}')
+        models = self.home / ".pi/agent/models.json"
+        models.parent.mkdir(parents=True)
+        models.symlink_to(generated)
+        script = self.work / "links.sh"
+        script.write_bytes(self.render("home/.chezmoiscripts/run_after_42-pi-gateway-links.sh.tmpl", "devbox",
+                                       data={"work_overlay": overlay}))
+        self.assertEqual(self.command(["bash", str(script)]).stderr, b"")
+        self.assertEqual(models.readlink(), generated)
+        # agentd's gateway turned off: the next apply drops the link it left.
+        generated.unlink()
+        script.write_bytes(self.render("home/.chezmoiscripts/run_after_42-pi-gateway-links.sh.tmpl", "devbox",
+                                       data={"work_overlay": overlay}))
+        self.command(["bash", str(script)])
+        self.assertFalse(models.is_symlink())
+
     def git(self, *args, cwd):
         return self.command(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
                              "-c", "init.defaultBranch=main", *args], cwd=cwd).stdout.decode().strip()

@@ -1,1 +1,1 @@
-{{ joinPath (includeTemplate "work-overlay-paths.tmpl" . | fromJson).pi "models.json" }}
+{{ dig ".pi/agent/models.json" "" (includeTemplate "pi-gateway-links.tmpl" . | fromJson).links }}

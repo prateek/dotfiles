@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Dotfiles source-state architecture and validation entrypoints."
 created: 2026-04-27
-updated: 2026-12-11
+updated: 2026-12-14
 related:
   - ../index.md
   - ../adr/0006-chezmoi-migration-prototype.md
@@ -128,7 +128,10 @@ Scripts must be idempotent. A rerun should converge or report a clear blocker.
   `run_after_42-pi-gateway-links` unlinks a tracked `models.json` whose
   commands or hosts the overlay's `reviewed.json` does not list. The gateway's
   Pi extensions stay reviewed copies, and the script names any that differ
-  from upstream.
+  from upstream. On a devbox, `pi_agentd_gateway` links `models.json` to the
+  file agentd generates in its pi agent homes instead, read at template time:
+  the apply never writes those homes, so the gate does not lag, and agentd's
+  generated file skips the overlay's review.
 
 ## Packages And Tools
 

@@ -122,6 +122,23 @@ catalog = "pi"
 credential_check = "pi-gateway"
 env = { PI_TELEMETRY = "0" }
 
+# On a devbox the gateway provider is agentd's: the pi_agentd_gateway feature
+# links agentd's generated models.json, whose aigw provider runs
+# `droidcli ai-gateway token` itself. Launch runs the same reachability and
+# token check as pi-gateway.
+[acpx_harnesses.routes.pi-agentd-gateway]
+agent = "pi"
+feature = "pi_agentd_gateway"
+employer = true
+harness = "pi"
+access = "provider"
+providers = ["aigw"]
+families = ["gpt", "gemini", "neon", "argon", "carbon", "hydrogen"]
+requires = ["pi", "node", "pi-acp"]
+catalog = "pi"
+credential_check = "pi-gateway"
+env = { PI_TELEMETRY = "0" }
+
 # On a devbox Pi calls Vertex AI for Gemini directly, as agentd's pi backend
 # does there, so the route follows the pi_vertex feature. Pi reads the box's
 # Google credentials, project, and location from the environment the
