@@ -714,7 +714,9 @@ class WorkOverlayTemplateTests(RepoTestCase):
         self.assertEqual(entry["clone"]["args"], ["--depth", "1", "--single-branch", "--filter=blob:none",
                                                   "--sparse", "--branch", "main"])
         sparse = "home/.chezmoiscripts/run_after_36a-work-overlay-sparse.sh.tmpl"
-        self.assertIn("sparse-checkout set --cone 'users/me'", self.render(sparse, "work", data=self.overlay).decode())
+        script = self.render(sparse, "work", data=self.overlay).decode()
+        self.assertIn("subdir='users/me'\npaths=(\"$subdir\")", script)
+        self.assertIn('sparse-checkout set --cone "${paths[@]}"', script)
         self.assertEqual(self.render(sparse, "work").strip(), b"")
         self.assertNotIn(".local/share/dotfiles/work-overlay",
                          tomllib.loads(self.render("home/.chezmoiexternal.toml.tmpl", "personal", data=self.overlay).decode()))
