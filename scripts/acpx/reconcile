@@ -330,8 +330,8 @@ def check_pi_gateway(route, env):
         try:
             socket.create_connection((url.hostname, url.port or 443), timeout=10).close()
         except OSError as error:
-            raise RoutingError(f"AI gateway {url.hostname} is unreachable ({error}); "
-                               "connect to the corporate network") from None
+            raise RoutingError(f"AI gateway {url.hostname} is unreachable ({error}); a laptop needs "
+                               "the corporate network, a devbox a working route to the gateway") from None
         key = provider.get("apiKey", "")
         if not isinstance(key, str) or not key.startswith("!"):
             continue

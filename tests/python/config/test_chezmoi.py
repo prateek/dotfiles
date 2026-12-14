@@ -150,7 +150,15 @@ class ChezmoiConfigTests(RepoTestCase):
         self.assertEqual(self.cat(devbox, target).decode().strip(),
                          str(homes / "foundry/.pi/agent/models.json"))
         self.assertNotIn(".pi/agent/extensions/no-bedrock.ts", self.managed(devbox))
+        dirs = self.chezmoi("--override-data", json.dumps({"chezmoi": {"os": "linux"}} | devbox), "managed",
+                            "--path-style=relative", "--include=dirs").stdout.decode().splitlines()
+        self.assertIn(".pi/agent", dirs)
+        self.assertNotIn(".pi/agent/extensions", dirs)
         self.assertNotIn(target, self.managed(devbox | {"machines_local": {"pi_agentd_gateway": False}}))
+        # Each feature names its own provider and route, so both on is refused.
+        both = self.chezmoi("--override-data", json.dumps({"chezmoi": {"os": "linux"}} | devbox |
+                            {"machines_local": {"pi_ai_gateway": True}}), "managed", expected_status=1)
+        self.assertIn(b"pi_ai_gateway and pi_agentd_gateway are both on", both.stderr)
         # The work laptop's overlay link is unchanged by agentd homes on the box.
         work = {"machine_type": "work", "work_overlay": overlay}
         self.assertEqual(self.cat(work, target).decode().strip(),

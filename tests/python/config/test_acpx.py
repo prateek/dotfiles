@@ -386,6 +386,7 @@ print(sorted(key for key in os.environ if key.startswith('ACPX_PI_') or key == '
         self.assertEqual(result.stdout, b"launched\n")
         self.assertNotIn(b"secret-gateway-token", result.stderr)
 
+    def test_family_without_a_previous_shortcut_needs_only_a_current_choice(self):
         self.render_policy("work")
         snap = self.refresh({"pi-gateway": {"models": [
             {"id": "gemini-4-neon", "provider": "aigw-gpt", "default_effort": "medium", "efforts": ["medium", "high"]}]}})

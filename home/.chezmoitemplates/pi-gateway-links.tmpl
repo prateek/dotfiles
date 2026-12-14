@@ -17,20 +17,31 @@
   warns about a link whose file the overlay lacks, and reviews a models.json
   the overlay tracks from upstream.
 
-  Otherwise, with pi_agentd_gateway on, models.json links to the one agentd
+  With pi_agentd_gateway on instead, models.json links to the one agentd
   generates in its pi agent homes. agentd writes the same file into every pi
-  home when its aiGateway setting is on and none when it is off, so the link
-  goes to the first home that has one, and follows agentd's catalog from
-  there. The apply never writes agentd's homes, so reading them here does not
-  lag. The gateway's extensions are the laptop's and stay unlinked. Script
-  42's review of the overlay's upstream models.json does not apply: agentd
-  generates this one from the box's devbox config, and whatever can write
-  agentd's homes already runs as this user.
+  home when its aiGateway setting is on and none when it is off, and no home
+  is certain to exist, so the link goes to the first home that has one and
+  follows agentd's catalog from there. The file also points Pi's built-in
+  anthropic provider at the gateway, as it does in agentd's homes. The apply
+  never writes agentd's homes, so this reads them as they are; the link
+  appears on the first apply after agentd writes the file, and moves or drops
+  on the apply after agentd removes that home. The gateway's extensions are
+  the laptop's and stay unlinked. Script 42's review of the overlay's
+  upstream models.json does not apply: agentd generates this one from the
+  box's devbox config, and whatever can write agentd's homes already runs as
+  this user.
+
+  The two features name different providers (aigw-gpt, aigw) with their own
+  acpx routes, so a machine with both on fails here rather than declare a
+  route whose provider is not linked.
 */ -}}
 {{- $f := includeTemplate "features.tmpl" . | fromJson -}}
 {{- $wo := includeTemplate "work-overlay-paths.tmpl" . | fromJson -}}
 {{- $agentd := joinPath .chezmoi.homeDir "agentd/homes" -}}
 {{- $files := list "models.json" "extensions/anthropic-models.ts" "extensions/no-bedrock.ts" -}}
+{{- if and $f.pi_ai_gateway (dig "pi_agentd_gateway" false $f) -}}
+{{-   fail "pi-gateway-links.tmpl: pi_ai_gateway and pi_agentd_gateway are both on; turn one off in machines.toml" -}}
+{{- end -}}
 {{- $source := "" -}}
 {{- $sources := dict -}}
 {{- if and $f.pi_ai_gateway $wo.enabled -}}
@@ -38,7 +49,7 @@
 {{-   range $file := $files -}}
 {{-     $sources = set $sources $file (joinPath $wo.pi $file) -}}
 {{-   end -}}
-{{- else if dig "pi_agentd_gateway" false $f -}}
+{{- else if $f.pi_agentd_gateway -}}
 {{-   $generated := glob (joinPath $agentd "*/.pi/agent/models.json") -}}
 {{-   if $generated -}}
 {{-     $source = "agentd" -}}

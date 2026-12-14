@@ -126,7 +126,7 @@ Library/LaunchAgents/com.prateek.devbox-orca-tunnel.plist
 {{ $target }}
 {{-   end }}
 {{- end }}
-{{- if not $pl.links }}
+{{- if not (or (hasKey $pl.links ".pi/agent/extensions/anthropic-models.ts") (hasKey $pl.links ".pi/agent/extensions/no-bedrock.ts")) }}
 .pi/agent/extensions
 {{- end }}
 

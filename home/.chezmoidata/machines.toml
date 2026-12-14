@@ -106,9 +106,9 @@ pi_vertex = false
 # Point Pi at the AI gateway agentd configures on a devbox: link
 # ~/.pi/agent/models.json to the one agentd generates in its pi agent homes
 # (provider aigw, token from `droidcli ai-gateway token`), so the models follow
-# agentd's catalog. The link exists only while agentd has written that file,
-# which it does when the box's agentd config turns aiGateway on. Devbox only;
-# pi_ai_gateway wins where both are on.
+# agentd's catalog. The link exists from the first apply after agentd writes
+# that file, which it does when the box's agentd config turns aiGateway on.
+# Devbox only; it cannot be on with pi_ai_gateway, whose provider differs.
 pi_agentd_gateway = false
 # Which Slack playbook ~/.agents/docs/slack.md renders. "agent-slack" is the
 # public one (home/.chezmoiassets/agent-slack-base.md): it drives the

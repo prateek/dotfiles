@@ -129,9 +129,11 @@ Scripts must be idempotent. A rerun should converge or report a clear blocker.
   commands or hosts the overlay's `reviewed.json` does not list. The gateway's
   Pi extensions stay reviewed copies, and the script names any that differ
   from upstream. On a devbox, `pi_agentd_gateway` links `models.json` to the
-  file agentd generates in its pi agent homes instead, read at template time:
-  the apply never writes those homes, so the gate does not lag, and agentd's
-  generated file skips the overlay's review.
+  file agentd generates in its pi agent homes instead, read at template time.
+  The apply never writes those homes, so the link appears on the first apply
+  after agentd writes the file (on a fresh box, the apply after agentd's first
+  start), and agentd's generated file skips the overlay's review. The two
+  features cannot both be on.
 
 ## Packages And Tools
 
