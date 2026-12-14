@@ -52,7 +52,7 @@ STUB
   run_without_reporting_fds 0 jq -e 'has("evals") | not' \
     "$HOME/.agents/plugins/plugins/review/.codex-plugin/plugin.json"
   assert_success
-  run_without_reporting_fds 0 jq -s -e 'all(.[]; .hooks == {})' \
+  run_without_reporting_fds 0 jq -s -e 'all(.[]; (.hooks // {}) == {})' \
     "$HOME/.agents/plugins/plugins/review/.codex-plugin/plugin.json" \
     "$HOME/.agents/plugins/plugins/crit/.codex-plugin/plugin.json"
   assert_success
