@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Bring Pi's enabled prateek-local plugins up to their live manifest versions.
+
+pi-claude-marketplace reconciles plugins by name, not version, so a plugin whose
+source moved to a new version keeps the snapshot it staged earlier. This runs the
+extension's own version-aware update through pi's RPC mode and then checks
+state.json against each enabled plugin's plugin.json. It exits nonzero if any
+enabled plugin is still behind. When state already matches, it does not start pi.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+MARKETPLACE = "prateek-local"
+UPDATE_TIMEOUT_SECONDS = 300
+DIALOG_METHODS = {"select", "confirm", "input", "editor"}
+
+PI_AGENT = Path.home() / ".pi/agent"
+CONFIG = PI_AGENT / "claude-plugins.json"
+STATE = PI_AGENT / "pi-claude-marketplace/state.json"
+COMMANDS = [
+    f"/claude:plugin marketplace update {MARKETPLACE}",
+    f"/claude:plugin update @{MARKETPLACE}",
+]
+
+
+def enabled_plugins() -> list[str]:
+    suffix = f"@{MARKETPLACE}"
+    plugins = json.loads(CONFIG.read_text())["plugins"]
+    return sorted(key[: -len(suffix)] for key, entry in plugins.items() if key.endswith(suffix) and entry.get("enabled"))
+
+
+def live_versions() -> dict[str, str]:
+    root = Path(json.loads(CONFIG.read_text())["marketplaces"][MARKETPLACE]["source"])
+    catalog = json.loads((root / ".claude-plugin/marketplace.json").read_text())
+    versions = {}
+    for entry in catalog["plugins"]:
+        manifest = root / entry["source"] / ".claude-plugin/plugin.json"
+        versions[entry["name"]] = json.loads(manifest.read_text())["version"]
+    return versions
+
+
+def staged_versions() -> dict[str, str | None]:
+    if not STATE.exists():
+        return {}
+    market = json.loads(STATE.read_text())["marketplaces"].get(MARKETPLACE, {})
+    return {name: record.get("version") for name, record in market.get("plugins", {}).items()}
+
+
+def behind(enabled: list[str], live: dict[str, str], staged: dict[str, str | None]) -> list[str]:
+    for name in enabled:
+        if name not in live:
+            raise SystemExit(f"enabled plugin {name}@{MARKETPLACE} has no manifest in the marketplace")
+    return [f"{name} {staged.get(name)} -> {live[name]}" for name in enabled if staged.get(name) != live[name]]
+
+
+def run_rpc_commands(commands: list[str]) -> None:
+    proc = subprocess.Popen(
+        ["pi", "--mode", "rpc", "--no-session"],
+        cwd=Path.home(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    watchdog = threading.Timer(UPDATE_TIMEOUT_SECONDS, proc.kill)
+    watchdog.start()
+    try:
+        for index, message in enumerate(commands, start=1):
+            request_id = f"refresh-{index}"
+            proc.stdin.write(json.dumps({"id": request_id, "type": "prompt", "message": message}) + "\n")
+            proc.stdin.flush()
+            response = wait_for_response(proc, request_id)
+            if not response.get("success") or response.get("data", {}).get("disposition") != "handled":
+                raise RuntimeError(f"pi did not handle {message!r}: {json.dumps(response)}")
+        proc.stdin.close()
+        proc.wait()
+    finally:
+        watchdog.cancel()
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"pi exited with status {proc.returncode} after the refresh")
+
+
+def wait_for_response(proc: subprocess.Popen, request_id: str) -> dict:
+    while True:
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"pi closed its RPC output while waiting for {request_id}")
+        if not line.strip():
+            continue
+        message = json.loads(line)
+        if message.get("type") == "response" and message.get("id") == request_id:
+            return message
+        if message.get("type") == "extension_ui_request":
+            handle_ui_request(proc, message)
+
+
+def handle_ui_request(proc: subprocess.Popen, message: dict) -> None:
+    method = message.get("method")
+    if method in DIALOG_METHODS:
+        # No one can answer a dialog during apply; dismissing it is the safe default.
+        proc.stdin.write(json.dumps({"type": "extension_ui_response", "id": message["id"], "cancelled": True}) + "\n")
+        proc.stdin.flush()
+    if method == "notify":
+        print(message.get("message") or message.get("title") or "", flush=True)
+
+
+def main() -> int:
+    enabled = enabled_plugins()
+    pending = behind(enabled, live_versions(), staged_versions())
+    if not pending:
+        print(f"pi {MARKETPLACE} plugins match their manifests ({len(enabled)} enabled)")
+        return 0
+    print(f"pi {MARKETPLACE} plugins behind their manifests: {'; '.join(pending)}", flush=True)
+    run_rpc_commands(COMMANDS)
+    still = behind(enabled, live_versions(), staged_versions())
+    if still:
+        print(f"pi {MARKETPLACE} plugins still behind after the refresh: {'; '.join(still)}", file=sys.stderr)
+        return 1
+    print(f"pi {MARKETPLACE} plugins refreshed ({len(enabled)} enabled)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,6 +2,7 @@
 
 # materialize-agent-plugins sha256: {{ include (printf "%s/../.agents/skills/agent-skill-management/scripts/materialize-agent-plugins" .chezmoi.sourceDir) | sha256sum }}
 # reconcile-agent-plugins sha256: {{ include (printf "%s/../.agents/skills/agent-skill-management/scripts/reconcile-agent-plugins" .chezmoi.sourceDir) | sha256sum }}
+# refresh-pi-plugins sha256: {{ include (printf "%s/../.agents/skills/agent-skill-management/scripts/refresh-pi-plugins" .chezmoi.sourceDir) | sha256sum }}
 # agent_skill_lib.py sha256: {{ include (printf "%s/../.agents/skills/agent-skill-management/scripts/agent_skill_lib.py" .chezmoi.sourceDir) | sha256sum }}
 # upstream reconciler sha256: {{ include (printf "%s/../.agents/skills/agent-skill-management/scripts/reconcile-upstream-agent-plugins" .chezmoi.sourceDir) | sha256sum }}
 # upstream policy sha256: {{ include ".chezmoidata/agent_upstream_plugins.toml" | sha256sum }}
@@ -58,6 +59,14 @@ else
   run_timed "reconcile agent plugin installs" \
     "$reconciler" --apply --plugins-root "$HOME/.agents/plugins" $agents{{ $off }}
 fi
+
+{{- if hasKey $a.selected "pi" }}
+# pi-claude-marketplace reconciles by name, so a moved plugin version only lands through its update.
+refresher="{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/refresh-pi-plugins"
+[ -x "$refresher" ] || die "Pi plugin refresher is missing or not executable: $refresher"
+have pi || die "pi is listed in agent_clis but not on PATH; install it before Pi plugins can refresh."
+run_timed "refresh pi prateek-local plugins" "$refresher"
+{{- end }}
 
 "{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/retire-legacy-agent-packages"
 
