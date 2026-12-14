@@ -1,9 +1,5 @@
 # Epistemics
 
-Adapted from the `why` skill's epistemics in Cursor's pstack plugin,
-Copyright (c) 2026 Lauren Tan, used under the MIT License
-([license text](../licenses/pstack-MIT.txt)).
-
 Code shows what it does, not why it exists. The why lives in commits, PRs,
 tickets, docs, conversations, sessions, and telemetry, all incomplete and
 sometimes contradictory. Grade every claim so the reader knows what to act on.
