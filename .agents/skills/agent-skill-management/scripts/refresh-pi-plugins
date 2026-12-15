@@ -3,34 +3,40 @@
 
 pi-claude-marketplace reconciles plugins by name, not version, so a plugin whose
 source moved to a new version keeps the snapshot it staged earlier. This runs the
-extension's own version-aware update through pi's RPC mode, waits for state.json
-to match, and exits nonzero if any enabled plugin is still behind. When state
-already matches, it does not start pi.
+extension's own version-aware update through pi's RPC mode, then checks
+state.json against each enabled plugin's plugin.json and exits nonzero if any is
+still behind. When state already matches, it does not start pi.
+
+Pi answers an extension command only after its handler resolves, so a response
+means the update has finished. REFRESH_PI_TIMEOUT_SECONDS bounds the pi session.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
-import time
-from collections.abc import Callable
 from pathlib import Path
 
 MARKETPLACE = "prateek-local"
-UPDATE_TIMEOUT_SECONDS = 300
-SETTLE_SECONDS = float(os.environ.get("REFRESH_PI_SETTLE_SECONDS", "30"))
-POLL_SECONDS = 0.5
+EXTENSION_COMMAND = "claude:plugin"
+EXTENSION_ENTRY_TYPE = "claude-plugin"
 DIALOG_METHODS = {"select", "confirm", "input", "editor"}
 
 PI_AGENT = Path.home() / ".pi/agent"
 CONFIG = PI_AGENT / "claude-plugins.json"
 STATE = PI_AGENT / "pi-claude-marketplace/state.json"
 COMMANDS = [
-    f"/claude:plugin marketplace update {MARKETPLACE}",
-    f"/claude:plugin update @{MARKETPLACE}",
+    f"/{EXTENSION_COMMAND} marketplace update {MARKETPLACE}",
+    f"/{EXTENSION_COMMAND} update @{MARKETPLACE}",
 ]
+
+
+class RefreshError(Exception):
+    pass
 
 
 def enabled_plugins() -> list[str]:
@@ -58,86 +64,147 @@ def staged_versions() -> dict[str, str | None]:
 def behind(enabled: list[str]) -> list[str]:
     live = live_versions()
     staged = staged_versions()
-    for name in enabled:
-        if name not in live:
-            raise SystemExit(f"enabled plugin {name}@{MARKETPLACE} has no manifest in the marketplace")
+    missing = [name for name in enabled if name not in live]
+    if missing:
+        raise RefreshError(f"enabled plugins have no manifest in the marketplace: {', '.join(missing)}")
     return [f"{name} {staged.get(name)} -> {live[name]}" for name in enabled if staged.get(name) != live[name]]
 
 
-def send(proc: subprocess.Popen, message: dict) -> None:
-    try:
-        proc.stdin.write(json.dumps(message) + "\n")
-        proc.stdin.flush()
-    except BrokenPipeError as error:
-        raise RuntimeError("pi exited before accepting an RPC request") from error
+class PiRpc:
+    """One `pi --mode rpc` session. A reader thread drains stdout so pi never blocks on a full pipe."""
+
+    def __init__(self, timeout: float):
+        self.timeout = timeout
+        self.proc = subprocess.Popen(
+            ["pi", "--mode", "rpc", "--no-session"], cwd=Path.home(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        )
+        self.lines: queue.Queue[bytes | None] = queue.Queue()
+        self.timed_out = threading.Event()
+        self.eof = False
+        self.extension_errors: list[str] = []
+        threading.Thread(target=self._read, daemon=True).start()
+        self.watchdog = threading.Timer(timeout, self._expire)
+        self.watchdog.start()
+
+    def _read(self) -> None:
+        for raw in self.proc.stdout:
+            self.lines.put(raw)
+        self.lines.put(None)
+
+    def _expire(self) -> None:
+        self.timed_out.set()
+        self.proc.kill()
+
+    def send(self, message: dict) -> None:
+        try:
+            self.proc.stdin.write((json.dumps(message) + "\n").encode("utf-8"))
+            self.proc.stdin.flush()
+        except BrokenPipeError as error:
+            raise self._closed_error("pi exited before accepting an RPC request") from error
+
+    def request(self, message: dict) -> dict:
+        self.send(message)
+        while True:
+            record = self._next_record()
+            if record is None:
+                raise self._closed_error(f"pi closed its RPC output while waiting for {message['id']}")
+            if record.get("type") == "response" and record.get("id") == message["id"]:
+                return record
+            self._dispatch(record)
+
+    def close(self, *, check: bool = True) -> None:
+        """Close stdin, handle pi's remaining output until EOF, and wait for it to exit."""
+        try:
+            with contextlib.suppress(BrokenPipeError):
+                self.proc.stdin.close()
+            while (record := self._next_record()) is not None:
+                self._dispatch(record)
+            self.proc.wait()
+        finally:
+            self.watchdog.cancel()
+            if self.proc.poll() is None:
+                self.proc.kill()
+                self.proc.wait()
+        if check and (self.timed_out.is_set() or self.proc.returncode != 0):
+            raise self._closed_error(f"pi exited with status {self.proc.returncode} after the refresh")
+
+    def _closed_error(self, message: str) -> RefreshError:
+        if self.timed_out.is_set():
+            return RefreshError(f"pi did not finish within {self.timeout:g}s")
+        return RefreshError(message)
+
+    def _next_record(self) -> dict | None:
+        while not self.eof and (raw := self.lines.get()) is not None:
+            if not raw.strip():
+                continue
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError:
+                print(f"ignoring non-JSON pi output: {raw[:200].decode('utf-8', 'replace').rstrip()}", file=sys.stderr)
+        self.eof = True
+        return None
+
+    def _dispatch(self, record: dict) -> None:
+        kind = record.get("type")
+        if kind == "extension_ui_request":
+            method = record.get("method")
+            if method in DIALOG_METHODS and not self.proc.stdin.closed:
+                # No one can answer a dialog during apply; dismissing it is the safe default.
+                self.send({"type": "extension_ui_response", "id": record["id"], "cancelled": True})
+            elif method == "notify":
+                report(record.get("notifyType"), record.get("message"))
+        elif kind == "entry_appended":
+            entry = record.get("entry", {})
+            if entry.get("customType") == EXTENSION_ENTRY_TYPE:
+                data = entry.get("data", {})
+                report(data.get("severity"), data.get("summary") or data.get("text") or json.dumps(data))
+        elif kind == "extension_error":
+            error = f"{record.get('extensionPath', 'extension')}: {record.get('error', 'unknown error')}"
+            self.extension_errors.append(error)
+            print(f"pi extension error: {error}", file=sys.stderr, flush=True)
 
 
-def run_rpc_session(settled: Callable[[], bool]) -> None:
-    proc = subprocess.Popen(
-        ["pi", "--mode", "rpc", "--no-session"],
-        cwd=Path.home(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-    )
-    watchdog = threading.Timer(UPDATE_TIMEOUT_SECONDS, proc.kill)
-    watchdog.start()
+def report(severity: str | None, text: str | None) -> None:
+    if text:
+        stream = sys.stderr if severity in ("warning", "error") else sys.stdout
+        print(text, file=stream, flush=True)
+
+
+def run_refresh(timeout: float) -> None:
+    pi = PiRpc(timeout)
     try:
+        listing = pi.request({"id": "refresh-commands", "type": "get_commands"})
+        commands = listing.get("data", {}).get("commands", [])
+        if not any(c.get("name") == EXTENSION_COMMAND and c.get("source") == "extension" for c in commands):
+            # Sending the update as a prompt without the extension would start a model run.
+            raise RefreshError(f"pi has no /{EXTENSION_COMMAND} extension command; is pi-claude-marketplace loaded?")
         for index, message in enumerate(COMMANDS, start=1):
-            request_id = f"refresh-{index}"
-            send(proc, {"id": request_id, "type": "prompt", "message": message})
-            response = wait_for_response(proc, request_id)
+            response = pi.request({"id": f"refresh-{index}", "type": "prompt", "message": message})
             if not response.get("success") or response.get("data", {}).get("disposition") != "handled":
-                raise RuntimeError(f"pi did not handle {message!r}: {json.dumps(response)}")
-        # The response only means pi accepted the command. Closing stdin can end pi
-        # before the update writes state.json, so wait for the state to settle first.
-        deadline = time.monotonic() + SETTLE_SECONDS
-        while not settled() and time.monotonic() < deadline:
-            time.sleep(POLL_SECONDS)
-        proc.stdin.close()
-        proc.wait()
-    finally:
-        watchdog.cancel()
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-    if proc.returncode != 0:
-        raise RuntimeError(f"pi exited with status {proc.returncode} after the refresh")
-
-
-def wait_for_response(proc: subprocess.Popen, request_id: str) -> dict:
-    while True:
-        line = proc.stdout.readline()
-        if not line:
-            raise RuntimeError(f"pi closed its RPC output while waiting for {request_id}")
-        if not line.strip():
-            continue
-        message = json.loads(line)
-        if message.get("type") == "response" and message.get("id") == request_id:
-            return message
-        if message.get("type") == "extension_ui_request":
-            handle_ui_request(proc, message)
-
-
-def handle_ui_request(proc: subprocess.Popen, message: dict) -> None:
-    method = message.get("method")
-    if method in DIALOG_METHODS:
-        # No one can answer a dialog during apply; dismissing it is the safe default.
-        send(proc, {"type": "extension_ui_response", "id": message["id"], "cancelled": True})
-    elif method == "notify":
-        print(message.get("message") or message.get("title") or "", flush=True)
+                raise RefreshError(f"pi did not handle {message!r}: {json.dumps(response)}")
+            if pi.extension_errors:
+                raise RefreshError(f"{message!r} raised an extension error")
+    except BaseException:
+        # Report the first failure, not the exit status it causes.
+        pi.close(check=False)
+        raise
+    pi.close()
 
 
 def main() -> int:
-    enabled = enabled_plugins()
-    pending = behind(enabled)
-    if not pending:
-        print(f"pi {MARKETPLACE} plugins match their manifests ({len(enabled)} enabled)")
-        return 0
-    print(f"pi {MARKETPLACE} plugins behind their manifests: {'; '.join(pending)}", flush=True)
     try:
-        run_rpc_session(lambda: not behind(enabled))
-    except RuntimeError as error:
+        timeout = float(os.environ.get("REFRESH_PI_TIMEOUT_SECONDS", "300"))
+        enabled = enabled_plugins()
+        pending = behind(enabled)
+        if not pending:
+            print(f"pi {MARKETPLACE} plugins match their manifests ({len(enabled)} enabled)")
+            return 0
+        print(f"pi {MARKETPLACE} plugins behind their manifests: {'; '.join(pending)}", flush=True)
+        run_refresh(timeout)
+        still = behind(enabled)
+    except (RefreshError, OSError, KeyError, ValueError) as error:
         print(f"pi {MARKETPLACE} refresh failed: {error}", file=sys.stderr)
         return 1
-    still = behind(enabled)
     if still:
         print(f"pi {MARKETPLACE} plugins still behind after the refresh: {'; '.join(still)}", file=sys.stderr)
         return 1
