@@ -131,7 +131,8 @@ class ChezmoiConfigTests(RepoTestCase):
         for target in targets:
             self.assertEqual(self.cat(work, target).decode().strip(),
                              str(state / target.removeprefix(".pi/agent/")))
-        for data in ({"machine_type": "devbox", "work_overlay": overlay}, {"machine_type": "personal"},
+        for data in ({"machine_type": "devbox", "work_overlay": overlay,
+                      "machines_local": {"pi_agentd_gateway": False}}, {"machine_type": "personal"},
                      work | {"machines_local": {"pi_ai_gateway": False}}):
             with self.subTest(data=data):
                 self.assertEqual(linked(data), [])
@@ -141,9 +142,12 @@ class ChezmoiConfigTests(RepoTestCase):
         devbox = {"machine_type": "devbox", "work_overlay": overlay}
         target = ".pi/agent/models.json"
         homes = self.home / "agentd/homes"
-        # agentd writes no models.json while its gateway is off.
+        # agentd writes no models.json while its gateway is off: Pi links the
+        # devbox models the apply derives, and none without the overlay.
         (homes / "ondemand/.pi/agent").mkdir(parents=True)
-        self.assertNotIn(target, self.managed(devbox))
+        self.assertEqual(self.cat(devbox, target).decode().strip(),
+                         str(self.home / ".local/state/dotfiles/pi-gateway/devbox/models.json"))
+        self.assertNotIn(target, self.managed({"machine_type": "devbox"}))
         for name in ("reviewer", "foundry"):
             (homes / name / ".pi/agent").mkdir(parents=True)
             (homes / name / ".pi/agent/models.json").write_text('{"providers": {"aigw": {}}}\n')
@@ -184,10 +188,11 @@ class ChezmoiConfigTests(RepoTestCase):
                                        data={"work_overlay": overlay}))
         self.assertEqual(self.command(["bash", str(script)]).stderr, b"")
         self.assertEqual(models.readlink(), generated)
-        # agentd's gateway turned off: the next apply drops the link it left.
+        # agentd's gateway turned off on a box without the overlay, so nothing
+        # can be derived: the next apply drops the link it left. With the
+        # overlay, chezmoi retargets it to the derived models instead.
         generated.unlink()
-        script.write_bytes(self.render("home/.chezmoiscripts/run_after_42-pi-gateway-links.sh.tmpl", "devbox",
-                                       data={"work_overlay": overlay}))
+        script.write_bytes(self.render("home/.chezmoiscripts/run_after_42-pi-gateway-links.sh.tmpl", "devbox"))
         self.command(["bash", str(script)])
         self.assertFalse(models.is_symlink())
 
@@ -202,6 +207,45 @@ class ChezmoiConfigTests(RepoTestCase):
         self.git("add", "-A", cwd=repo)
         self.git("commit", "-qm", "update", cwd=repo)
         return self.git("rev-parse", "HEAD", cwd=repo)
+
+    def test_devbox_derives_gateway_models_only_while_agentd_writes_none(self):
+        overlay = {"repo": "git@github.com:dayjob/work.git", "subdir": "me/dotfiles"}
+        clone = self.home / ".local/share/dotfiles/work-overlay"
+        pi = clone / "me/dotfiles/pi"
+        team = clone / "team/pi"
+        pi.mkdir(parents=True)
+        team.mkdir(parents=True)
+        provider = {"baseUrl": "https://laptop-gateway.example/v1", "api": "openai-completions",
+                    "apiKey": "!laptop-token", "headers": {"x-config": "pc-1"}}
+        anthropic = {"baseUrl": "https://laptop-gateway.example", "apiKey": "!laptop-token"}
+        (team / "models.json").write_text(json.dumps({"providers": {
+            "anthropic": anthropic, "aigw-gpt": provider | {"models": [{"id": "gpt-6.2-sol"}]}}}))
+        (pi / "models.json").symlink_to("../../../team/pi/models.json")
+        (pi / "reviewed.json").write_text(json.dumps({"providers": {"anthropic": anthropic, "aigw-gpt": provider}}))
+        (pi / "devbox-gateway.json").write_text(json.dumps({
+            "from": "aigw-gpt", "provider": "aigw", "baseUrl": "https://devbox-gateway.example/v1",
+            "apiKey": "!devbox-token"}))
+        derived = self.home / ".local/state/dotfiles/pi-gateway/devbox/models.json"
+        script = self.work / "links.sh"
+
+        def run():
+            script.write_bytes(self.render("home/.chezmoiscripts/run_after_42-pi-gateway-links.sh.tmpl", "devbox",
+                                           data={"work_overlay": overlay}))
+            return self.command(["bash", str(script)])
+
+        # With agentd's file present the derived step does not run.
+        generated = self.home / "agentd/homes/foundry/.pi/agent/models.json"
+        generated.parent.mkdir(parents=True)
+        generated.write_text("{}")
+        self.assertEqual(run().stderr, b"")
+        self.assertFalse(derived.exists())
+        # agentd removed it: the devbox's own endpoint and command, upstream's
+        # reviewed headers and models, and no anthropic override.
+        generated.unlink()
+        self.assertIn(b"updated", run().stdout)
+        self.assertEqual(json.loads(derived.read_text()), {"providers": {"aigw": {
+            "baseUrl": "https://devbox-gateway.example/v1", "api": "openai-completions",
+            "apiKey": "!devbox-token", "headers": {"x-config": "pc-1"}, "models": [{"id": "gpt-6.2-sol"}]}}})
 
     def test_one_plain_apply_refreshes_the_work_overlay_and_links_pi_to_it(self):
         # A source tree holding the real externals, ignore rules, templates, and

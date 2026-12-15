@@ -69,7 +69,9 @@ provider is agentd's `aigw`, an employer route for GPT and Gemini named
 `pi-agentd-gateway`: the `pi_agentd_gateway` feature links
 `~/.pi/agent/models.json` to the file agentd generates in its pi agent homes
 when the box's agentd config turns `aiGateway` on, so its models follow
-agentd's catalog. That file also points Pi's built-in `anthropic` provider at the gateway,
+agentd's catalog. With `aiGateway` off, the apply derives the same `aigw`
+provider from the work overlay's reviewed gateway config instead, so the route
+keeps its provider. That file also points Pi's built-in `anthropic` provider at the gateway,
 as in agentd's homes; the generic `pi` route classifies those rows by their actual
 credential, like any other. Pi's `google-vertex` provider stays the employer route for
 Gemini under the `pi_vertex` feature, as agentd's pi backend keeps Vertex for a

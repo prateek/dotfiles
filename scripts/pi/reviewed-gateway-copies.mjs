@@ -13,6 +13,10 @@
 // check on what a file adds would miss a deletion or a renamed provider.
 // Extensions are code Pi loads, so they must be reviewed copies; one that
 // differs from upstream is named.
+//
+// With --derive, it writes a devbox's gateway models.json instead: the
+// reviewed upstream provider that the overlay's devbox-gateway.json names,
+// with that file's endpoint and token command.
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { parseArgs } from "node:util";
@@ -25,11 +29,14 @@ const MODEL_FIELDS = new Set([
 ]);
 
 const { values: options, positionals: files } = parseArgs({
-  options: { root: { type: "string" }, pi: { type: "string" }, out: { type: "string" } },
+  options: {
+    root: { type: "string" }, pi: { type: "string" }, out: { type: "string" }, derive: { type: "string" },
+  },
   allowPositionals: true,
 });
-if (!options.root || !options.pi || !options.out || !files.length) {
-  console.error("usage: reviewed-gateway-copies.mjs --root <overlay> --pi <overlay pi dir> --out <copies dir> <file>...");
+if (!options.root || !options.pi || !(options.derive || (options.out && files.length))) {
+  console.error("usage: reviewed-gateway-copies.mjs --root <overlay> --pi <overlay pi dir> " +
+    "(--out <copies dir> <file>... | --derive <devbox models.json>)");
   process.exit(2);
 }
 
@@ -107,6 +114,77 @@ function differences(models, reviewed) {
   return found;
 }
 
+const root = resolve(options.root);
+if (!root) {
+  warn(`the work overlay ${options.root} is missing; Pi keeps any reviewed copies it has.`);
+  process.exit(0);
+}
+const reviewedPath = join(options.pi, "reviewed.json");
+const modelsReal = resolve(join(options.pi, "models.json"));
+const upstream = modelsReal && !inside(modelsReal, root) ? dirname(modelsReal) : null;
+const keptNote = (dest) => existsSync(dest)
+  ? `Pi keeps the reviewed copy from an earlier apply (${dest})`
+  : "Pi has no copy of it until this is fixed";
+
+// The overlay's file, read once so the bytes checked are the bytes used, or an
+// error saying why it cannot be used. `compare` is the copy a reviewer diffs
+// an upstream models.json against, when there is one.
+function reviewedContent(file, compare) {
+  const source = join(options.pi, file);
+  const real = resolve(source);
+  if (!real) {
+    let link = null;
+    try {
+      link = lstatSync(source).isSymbolicLink();
+    } catch {}
+    // A link whose target the sparse checkout left out dangles.
+    throw new Error(link
+      ? `${source} links to a file the overlay checkout lacks; check the overlay's sparse-paths and the apply's work overlay warnings`
+      : `the work overlay does not hold ${source}`);
+  }
+  const content = readFileSync(real);
+  if (!inside(real, root)) {
+    if (file !== "models.json") {
+      throw new Error(`${source} resolves to ${real}, outside the overlay, and an extension must be a reviewed copy`);
+    }
+    const found = differences(parse(content.toString("utf8"), real), reviewedProviders(reviewedPath, root));
+    if (found.length) {
+      const review = compare ? `Review it with \`diff -u ${compare} ${real}\`` : "Review the change upstream";
+      throw new Error(`${real} differs from the reviewed providers in ${reviewedPath}: ${found.join("; ")}. ` +
+        `${review}, then update reviewed.json in the work repo`);
+    }
+  } else if (upstream && file.startsWith("extensions/")) {
+    const theirs = join(upstream, file);
+    if (existsSync(theirs) && !readFileSync(theirs).equals(content)) {
+      warn(`${source} differs from ${theirs}; review \`diff -u ${source} ${theirs}\` and copy it into the overlay.`);
+    }
+  }
+  return content;
+}
+
+// The devbox reaches the gateway at its own host with its own token command,
+// which the overlay's devbox-gateway.json names; upstream's endpoint and key
+// are the laptop's. Only the provider it names is kept, renamed to the one the
+// devbox's acpx route uses, so upstream's anthropic override, which would move
+// Pi's Claude off Vertex, stays out.
+function devboxSpec() {
+  const path = join(options.pi, "devbox-gateway.json");
+  const real = resolve(path);
+  if (!real) throw new Error(`the work overlay does not hold ${path}`);
+  if (!inside(real, root)) throw new Error(`${path} resolves to ${real}, outside the overlay`);
+  const spec = parse(readFileSync(real, "utf8"), path);
+  const strings = ["from", "provider", "baseUrl", "apiKey"];
+  if (!isObject(spec) || !strings.every((key) => typeof spec[key] === "string" && spec[key])) {
+    throw new Error(`${path} must set ${strings.join(", ")} as strings`);
+  }
+  let url = null;
+  try {
+    url = new URL(spec.baseUrl);
+  } catch {}
+  if (url?.protocol !== "https:" || !url.hostname) throw new Error(`${path}: baseUrl must be an https URL`);
+  return spec;
+}
+
 function install(content, dest) {
   if (existsSync(dest) && readFileSync(dest).equals(content)) return;
   mkdirSync(dirname(dest), { recursive: true });
@@ -116,52 +194,24 @@ function install(content, dest) {
   console.log(`[dotfiles] pi gateway: updated ${dest}`);
 }
 
-const root = resolve(options.root);
-if (!root) {
-  warn(`the work overlay ${options.root} is missing; Pi keeps any reviewed copies it has.`);
-  process.exit(0);
-}
-const reviewedPath = join(options.pi, "reviewed.json");
-const modelsReal = resolve(join(options.pi, "models.json"));
-const upstream = modelsReal && !inside(modelsReal, root) ? dirname(modelsReal) : null;
-
-for (const file of files) {
-  const source = join(options.pi, file);
-  const dest = join(options.out, file);
-  const kept = existsSync(dest)
-    ? `Pi keeps the reviewed copy from an earlier apply (${dest})`
-    : "Pi has no copy of it until this is fixed";
+if (options.derive) {
   try {
-    const real = resolve(source);
-    if (!real) {
-      let link = null;
-      try {
-        link = lstatSync(source).isSymbolicLink();
-      } catch {}
-      // A link whose target the sparse checkout left out dangles.
-      throw new Error(link
-        ? `${source} links to a file the overlay checkout lacks; check the overlay's sparse-paths and the apply's work overlay warnings`
-        : `the work overlay does not hold ${source}`);
-    }
-    // Read once, so the bytes checked are the bytes installed.
-    const content = readFileSync(real);
-    if (!inside(real, root)) {
-      if (file !== "models.json") {
-        throw new Error(`${source} resolves to ${real}, outside the overlay, and an extension must be a reviewed copy`);
-      }
-      const found = differences(parse(content.toString("utf8"), real), reviewedProviders(reviewedPath, root));
-      if (found.length) {
-        throw new Error(`${real} differs from the reviewed providers in ${reviewedPath}: ${found.join("; ")}. ` +
-          `Review it with \`diff -u ${dest} ${real}\`, then update reviewed.json in the work repo`);
-      }
-    } else if (upstream && file.startsWith("extensions/")) {
-      const theirs = join(upstream, file);
-      if (existsSync(theirs) && !readFileSync(theirs).equals(content)) {
-        warn(`${source} differs from ${theirs}; review \`diff -u ${source} ${theirs}\` and copy it into the overlay.`);
-      }
-    }
-    install(content, dest);
+    const spec = devboxSpec();
+    const models = parse(reviewedContent("models.json", null).toString("utf8"), join(options.pi, "models.json"));
+    const provider = models.providers?.[spec.from];
+    if (!isObject(provider)) throw new Error(`the gateway's models.json has no ${spec.from} provider`);
+    const derived = { providers: { [spec.provider]: { ...provider, baseUrl: spec.baseUrl, apiKey: spec.apiKey } } };
+    install(Buffer.from(`${JSON.stringify(derived, null, 2)}\n`), options.derive);
   } catch (error) {
-    warn(`${error.message}. ${kept}.`);
+    warn(`devbox gateway models: ${error.message}. ${keptNote(options.derive)}.`);
+  }
+} else {
+  for (const file of files) {
+    const dest = join(options.out, file);
+    try {
+      install(reviewedContent(file, dest), dest);
+    } catch (error) {
+      warn(`${error.message}. ${keptNote(dest)}.`);
+    }
   }
 }

@@ -8,7 +8,8 @@
 # stays.
 #
 # Runs every apply, after run_after_36a has narrowed the sparse checkout: it
-# refreshes the overlay's reviewed copies, and warns about an agentd link whose
+# refreshes the overlay's reviewed copies, or on a devbox whose agentd writes
+# no gateway models.json derives one, and warns about an agentd link whose
 # file agentd removed.
 
 set -euo pipefail
@@ -35,6 +36,15 @@ if have node; then
     warn "pi gateway: refreshing the reviewed copies in {{ $pl.state }} failed (exit $?); Pi keeps any it has."
 else
   warn "pi gateway: node is missing, so the reviewed copies in {{ $pl.state }} were not refreshed; Pi keeps any it has."
+fi
+{{- else if eq $pl.source "derived" }}
+
+if have node; then
+  node "{{ .chezmoi.sourceDir }}/../scripts/pi/reviewed-gateway-copies.mjs" --root {{ $pl.root | squote }} \
+    --pi {{ $pl.pi | squote }} --derive {{ get $pl.links ".pi/agent/models.json" | squote }} ||
+    warn "pi gateway: deriving the devbox gateway models failed (exit $?); Pi keeps any it has."
+else
+  warn "pi gateway: node is missing, so the devbox gateway models were not derived; Pi keeps any it has."
 fi
 {{- else if eq $pl.source "agentd" }}
 

@@ -110,7 +110,11 @@ pi_vertex = false
 # (provider aigw, token from `droidcli ai-gateway token`), so the models follow
 # agentd's catalog. The link exists from the first apply after agentd writes
 # that file, which it does when the box's agentd config turns aiGateway on.
-# Devbox only; it cannot be on with pi_ai_gateway, whose provider differs.
+# While agentd writes none, the apply derives an aigw provider from the work
+# overlay's reviewed gateway config instead, so GPT keeps working with
+# aiGateway off; that fallback is temporary (see pi-gateway-links.tmpl for
+# how to back it out). Devbox only; it cannot be on with pi_ai_gateway, whose
+# provider differs.
 pi_agentd_gateway = false
 # Which Slack playbook ~/.agents/docs/slack.md renders. "agent-slack" is the
 # public one (home/.chezmoiassets/agent-slack-base.md): it drives the

@@ -140,8 +140,20 @@ Scripts must be idempotent. A rerun should converge or report a clear blocker.
   file agentd generates in its pi agent homes instead, read at template time.
   The apply never writes those homes, so the link appears on the first apply
   after agentd writes the file (on a fresh box, the apply after agentd's first
-  start), and agentd's generated file skips the overlay's review. The two
-  features cannot both be on.
+  start), and agentd's generated file skips the overlay's review. While
+  agentd writes no file, as when the box's `aiGateway` setting is off so
+  Claude Code stays on direct Vertex, the link goes instead to
+  `$XDG_STATE_HOME/dotfiles/pi-gateway/devbox/models.json`, which
+  `run_after_42-pi-gateway-links` derives with `reviewed-gateway-copies.mjs
+  --derive`. It takes the upstream provider that the overlay's
+  `pi/devbox-gateway.json` names, through the same review as the laptop's
+  copy, and gives it that file's endpoint, token command and provider name.
+  Upstream's `anthropic` override is left out, so Pi's Claude stays on Vertex.
+  The fallback is a stopgap until the gateway can be switched per tool or
+  devboxes stay on it. To back it out, delete the `derived` branch in
+  `pi-gateway-links.tmpl` and in script 42, plus the overlay's
+  `devbox-gateway.json`; the devbox link then follows agentd's file alone.
+  The two features cannot both be on.
 
 ## Packages And Tools
 
