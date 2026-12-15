@@ -105,10 +105,12 @@ for build-on-apply, repository tool selection, or prebuilt copy, and
 for cache updates, disabled project plugins, and rollback. Script 35 preserves
 Codex's runtime skill stub; script 36 owns the build/copy/reconcile sequence.
 Config merge templates read host policy directly. Pi follows Claude selection.
-Pi's plugin loader reconciles by name, so a newer `prateek-local` version reaches
-Pi only through its `/claude:plugin update`. When Pi is in `agent_clis`, script 36
-runs `refresh-pi-plugins` after the reconcile. It drives that update over pi's RPC
-mode and fails unless `state.json` matches every enabled plugin's manifest.
+With autoapply off, a Pi load installs nothing, so a declared `prateek-local`
+plugin or a newer version of one reaches Pi only through `/claude:plugin apply`.
+When Pi is in `agent_clis`, script 36 runs `refresh-pi-plugins` after the
+reconcile. It drives `apply` over pi's RPC mode, which installs missing plugins
+and moves installed ones, and fails unless `state.json` matches every enabled
+plugin's manifest.
 Cursor gets default-loaded skills as links in `~/.cursor/skills`, because its
 CLI loads plugins only from Cursor's server-side marketplaces.
 
