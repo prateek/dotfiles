@@ -85,6 +85,15 @@ GitHub wraps rendered Markdown. Keep prose paragraphs on one line or use one
 sentence per source line; do not hard-wrap them at a column boundary. Use
 Markdown's explicit line-break syntax when a rendered break matters.
 
+### Referring to a pull request or issue
+
+In anything read outside GitHub (chat replies, Slack, docs, handoffs), link
+each pull request or issue to its full URL in that surface's link syntax, such
+as Markdown's `[infra PR 123](https://github.com/ORG/REPO/pull/123)`. Chat
+clients link a bare `#123` to the session's own repository, so
+`other-repo #123` opens the wrong pull request. In GitHub text a bare `#123`
+means the same repository; write `ORG/REPO#123` for any other.
+
 ### Writing the description
 
 The reader is a senior engineer you respect who has no context on this work
