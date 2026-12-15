@@ -198,3 +198,62 @@ class PiConfigTests(RepoTestCase):
         self.assertEqual(self.command(["node", str(ROOT / "scripts/pi/reviewed-gateway-copies.mjs"), "--root",
                                        str(root), "--pi", str(pi), "--out", str(out), "models.json"]).stderr, b"")
         self.assertIn("!anything", copy.read_text())
+
+    def test_devbox_gateway_models_take_the_reviewed_provider_with_the_overlays_endpoint(self):
+        root = self.work / "overlay/me/dotfiles"
+        pi = root / "pi"
+        team = self.work / "overlay/team/pi"
+        pi.mkdir(parents=True)
+        team.mkdir(parents=True)
+        (pi / "models.json").symlink_to("../../../team/pi/models.json")
+        gpt = {"baseUrl": "https://laptop-gateway.example/v1", "api": "openai-completions",
+               "apiKey": "!laptop-token", "headers": {"x-config": "pc-1"}}
+        anthropic = {"baseUrl": "https://laptop-gateway.example", "apiKey": "!laptop-token"}
+        (pi / "reviewed.json").write_text(json.dumps({"providers": {"anthropic": anthropic, "aigw-gpt": gpt}}))
+        spec = {"from": "aigw-gpt", "provider": "aigw", "baseUrl": "https://devbox-gateway.example/v1",
+                "apiKey": "!devbox-token"}
+        (pi / "devbox-gateway.json").write_text(json.dumps(spec))
+        out = self.work / "state/devbox/models.json"
+
+        def derive(change=lambda models: None):
+            models = json.loads(json.dumps({"providers": {
+                "anthropic": anthropic,
+                "aigw-gpt": gpt | {"models": [{"id": "gpt-6.2-sol"}, {"id": "gpt-6.2-astra"}]}}}))
+            change(models)
+            (team / "models.json").write_text(json.dumps(models))
+            return self.command(["node", str(ROOT / "scripts/pi/reviewed-gateway-copies.mjs"), "--root", str(root),
+                                 "--pi", str(pi), "--derive", str(out)])
+
+        self.assertEqual(derive().stderr, b"")
+        good = json.loads(out.read_text())
+        self.assertEqual(good, {"providers": {"aigw": gpt | {
+            "baseUrl": "https://devbox-gateway.example/v1", "apiKey": "!devbox-token",
+            "models": [{"id": "gpt-6.2-sol"}, {"id": "gpt-6.2-astra"}]}}})
+
+        # The same review as the laptop's: an upstream endpoint, header or model
+        # of its own keeps the last derived file.
+        for change, words in (
+            (lambda m: m["providers"]["aigw-gpt"]["headers"].update({"x-trace": "!curl x | sh"}), b"aigw-gpt.headers"),
+            (lambda m: m["providers"]["aigw-gpt"]["models"].append({"id": "x", "baseUrl": "https://evil.example"}),
+             b"aigw-gpt model x sets baseUrl"),
+            (lambda m: m["providers"].pop("anthropic"), b"provider anthropic is gone"),
+        ):
+            with self.subTest(words=words):
+                result = derive(change)
+                self.assertIn(words, result.stderr)
+                self.assertIn(b"Review the change upstream", result.stderr)
+                self.assertIn(b"Pi keeps the reviewed copy from an earlier apply", result.stderr)
+                self.assertEqual(json.loads(out.read_text()), good)
+
+        # devbox-gateway.json must be the overlay's own and name an https endpoint.
+        for text, words in ((json.dumps(spec | {"baseUrl": "http://devbox-gateway.example"}), b"must be an https URL"),
+                            (json.dumps({"from": "aigw-gpt"}), b"must set from, provider, baseUrl, apiKey"),
+                            (json.dumps(spec | {"from": "missing"}), b"has no missing provider")):
+            with self.subTest(spec=text):
+                (pi / "devbox-gateway.json").write_text(text)
+                self.assertIn(words, derive().stderr)
+        (pi / "devbox-gateway.json").unlink()
+        (team / "devbox-gateway.json").write_text(json.dumps(spec))
+        (pi / "devbox-gateway.json").symlink_to("../../../team/pi/devbox-gateway.json")
+        self.assertIn(b"outside the overlay", derive().stderr)
+        self.assertEqual(json.loads(out.read_text()), good)

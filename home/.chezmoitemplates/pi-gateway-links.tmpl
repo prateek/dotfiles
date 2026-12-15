@@ -7,7 +7,7 @@
 
   `targets` lists every link target relative to the home directory; `links`
   maps the enabled ones to the file they point at; `source` names where those
-  come from ("overlay", "agentd", or "" for none); and `owned` lists the
+  come from ("overlay", "agentd", "derived", or "" for none); and `owned` lists the
   directories a stale link would point into. For the overlay, `files` are the
   linked files relative to its pi/ directory `pi`, inside the overlay `root`,
   and `state` holds their reviewed copies.
@@ -34,6 +34,17 @@
   the box's devbox config, and whatever can write agentd's homes already runs
   as this user.
 
+  While agentd writes no file, as when the box's aiGateway setting is off so
+  Claude Code stays on Vertex, models.json links instead to `state`'s
+  devbox/models.json (`source` "derived"), which run_after_42 derives from
+  the gateway's upstream models.json: its reviewed aigw-gpt provider, renamed
+  aigw, with the endpoint and token command of the overlay's
+  pi/devbox-gateway.json and no anthropic override, so Pi's Claude stays on
+  Vertex too. This is a stopgap until the gateway can be switched per tool or
+  devboxes stay on it; to back it out, delete this `else if` branch and the
+  derived step in run_after_42, and the devbox's link returns to agentd's file
+  alone.
+
   The two features name different providers (aigw-gpt, aigw) with their own
   acpx routes, so a machine with both on fails here rather than declare a
   route whose provider is not linked.
@@ -58,6 +69,9 @@
 {{-   if $generated -}}
 {{-     $source = "agentd" -}}
 {{-     $sources = set $sources "models.json" (first $generated) -}}
+{{-   else if $wo.enabled -}}
+{{-     $source = "derived" -}}
+{{-     $sources = set $sources "models.json" (joinPath $state "devbox/models.json") -}}
 {{-   end -}}
 {{- end -}}
 {{- $targets := list -}}
