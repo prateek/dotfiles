@@ -76,6 +76,16 @@ class AgentCatalogueTests(RepoTestCase):
             self.assertIn(f'agents="$agents --agent {agent}"', rendered)
         self.assertNotIn("--agent gemini", rendered)
 
+    def test_script_36_refreshes_pi_plugins_only_where_pi_is_selected(self):
+        hook = "home/.chezmoiscripts/run_onchange_after_36-agent-plugins.sh.tmpl"
+        refresh = 'run_timed "refresh pi prateek-local plugins"'
+        without_pi = self.render(hook, "personal", data={"machines_local": {
+            "run_install_scripts": True, "agent_clis": ["claude", "codex"]}}).decode()
+        with_pi = self.render(hook, "personal", data={"machines_local": {
+            "run_install_scripts": True, "agent_clis": ["claude", "pi"]}}).decode()
+        self.assertNotIn(refresh, without_pi)
+        self.assertIn(refresh, with_pi)
+
     def test_a_machine_keeps_an_off_plugin_out_of_every_client_and_drops_its_cli(self):
         def rendered(machine, **data):
             render = lambda path: self.render(path, machine, data=data).decode()

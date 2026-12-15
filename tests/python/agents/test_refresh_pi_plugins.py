@@ -8,34 +8,57 @@ from tests.support.python import ROOT, RepoTestCase
 
 SCRIPT = ROOT / ".agents/skills/agent-skill-management/scripts/refresh-pi-plugins"
 
-# Stands in for pi's RPC mode. It records each prompt it receives, and in "update"
-# mode applies the extension's version-aware update: staged versions take the live manifests.
+# Stands in for pi's RPC mode. It records each prompt it receives and answers it.
+# "update" applies the extension's version-aware update before answering. "slow"
+# applies it about a second later, and pi exits as soon as stdin closes, as the real
+# extension can when the driver closes stdin early. "exit" quits before reading input.
 FAKE_PI = textwrap.dedent("""\
     #!{python}
-    import json, os, sys
+    import json, os, sys, threading, time
     from pathlib import Path
 
     log = Path(os.environ["FAKE_PI_LOG"])
     mode = os.environ["FAKE_PI_MODE"]
     market = Path(os.environ["FAKE_PI_MARKET"])
     state = Path(os.environ["HOME"]) / ".pi/agent/pi-claude-marketplace/state.json"
-    log.open("a").write("start\\n")
+
+
+    def record(text):
+        with log.open("a") as handle:
+            handle.write(text + "\\n")
+
+
+    def emit(message):
+        print(json.dumps(message), flush=True)
+
+
+    def apply_update():
+        data = json.loads(state.read_text())
+        for name, record_ in data["marketplaces"]["prateek-local"]["plugins"].items():
+            manifest = market / "plugins" / name / ".claude-plugin/plugin.json"
+            record_["version"] = json.loads(manifest.read_text())["version"]
+        state.write_text(json.dumps(data))
+        emit({{"type": "extension_ui_request", "id": "n1", "method": "notify",
+               "message": "Plugin update: 1 updated"}})
+
+
+    record("start")
+    if mode == "exit":
+        os._exit(3)
     for line in sys.stdin:
         request = json.loads(line)
         message = request["message"]
-        log.open("a").write(message + "\\n")
-        if mode == "update" and message == "/claude:plugin update @prateek-local":
-            data = json.loads(state.read_text())
-            plugins = data["marketplaces"]["prateek-local"]["plugins"]
-            for name, record in plugins.items():
-                manifest = market / "plugins" / name / ".claude-plugin/plugin.json"
-                record["version"] = json.loads(manifest.read_text())["version"]
-            state.write_text(json.dumps(data))
-            print(json.dumps({{"type": "extension_ui_request", "id": "n1", "method": "notify",
-                               "message": "Plugin update: 1 updated"}}), flush=True)
+        record(message)
+        if message == "/claude:plugin update @prateek-local":
+            if mode == "update":
+                apply_update()
+            elif mode == "slow":
+                threading.Timer(1.0, apply_update).start()
         disposition = "started" if mode == "unhandled" else "handled"
-        print(json.dumps({{"type": "response", "id": request["id"], "command": "prompt", "success": True,
-                           "data": {{"disposition": disposition}}}}), flush=True)
+        emit({{"type": "response", "id": request["id"], "command": "prompt", "success": True,
+               "data": {{"disposition": disposition}}}})
+    # Exit without joining background work, as pi does when stdin closes.
+    os._exit(0)
 """)
 
 
@@ -71,9 +94,13 @@ class RefreshPiPluginsTests(RepoTestCase):
         self.state.write_text(json.dumps({"marketplaces": {"prateek-local": {"plugins": {
             "core": {"version": core}, "crit": {"version": "1.1.0"}}}}}))
 
+    def core_version(self) -> str:
+        return json.loads(self.state.read_text())["marketplaces"]["prateek-local"]["plugins"]["core"]["version"]
+
     def run_refresh(self, mode: str, *, status: int = 0):
         env = {
             "PATH": f"{self.fake_bin}{os.pathsep}{os.environ['PATH']}", "FAKE_PI_MODE": mode,
+            "REFRESH_PI_SETTLE_SECONDS": "5",
             "FAKE_PI_LOG": str(self.log), "FAKE_PI_MARKET": str(self.market),
         }
         return self.command([str(SCRIPT)], expected_status=status, env=env)
@@ -82,13 +109,18 @@ class RefreshPiPluginsTests(RepoTestCase):
         self.write_state("1.2.1")
         result = self.run_refresh("update")
         self.assertIn("core 1.2.1 -> 1.6.1", result.stdout.decode())
-        self.assertEqual(json.loads(self.state.read_text())["marketplaces"]["prateek-local"]["plugins"]["core"]["version"],
-                         "1.6.1")
+        self.assertIn("Plugin update: 1 updated", result.stdout.decode())
+        self.assertEqual(self.core_version(), "1.6.1")
         self.assertEqual(self.log.read_text().splitlines(), [
             "start",
             "/claude:plugin marketplace update prateek-local",
             "/claude:plugin update @prateek-local",
         ])
+
+    def test_an_update_that_finishes_after_pi_answers_is_waited_for(self):
+        self.write_state("1.2.1")
+        self.run_refresh("slow")
+        self.assertEqual(self.core_version(), "1.6.1")
 
     def test_a_current_state_is_a_no_op_that_does_not_start_pi(self):
         self.write_state("1.6.1")
@@ -105,4 +137,12 @@ class RefreshPiPluginsTests(RepoTestCase):
         self.write_state("1.2.1")
         result = self.run_refresh("unhandled", status=1)
         self.assertIn(b"pi did not handle '/claude:plugin marketplace update prateek-local'", result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
         self.assertEqual(self.log.read_text().splitlines(), ["start", "/claude:plugin marketplace update prateek-local"])
+
+    def test_a_pi_that_exits_early_fails_with_a_clear_message(self):
+        self.write_state("1.2.1")
+        result = self.run_refresh("exit", status=1)
+        self.assertIn(b"refresh failed", result.stderr)
+        self.assertIn(b"RPC", result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
