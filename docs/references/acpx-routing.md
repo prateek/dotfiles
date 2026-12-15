@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Machine model discovery, agent-selected capability shortcuts, native delegation, access policy, and cache diagnostics."
 created: 2026-09-22
-updated: 2026-12-14
+updated: 2026-12-15
 related:
   - ../research/cursor-acp-model-selection.md
   - ../adr/0056-agent-selected-model-routing.md
@@ -74,7 +74,8 @@ as in agentd's homes; the generic `pi` route classifies those rows by their actu
 credential, like any other. Pi's `google-vertex` provider stays the employer route for
 Gemini under the `pi_vertex` feature, as agentd's pi backend keeps Vertex for a
 Gemini the gateway does not carry, authenticated from the Google credentials,
-project, and location the workstation exports. Omp's OpenAI subscription provider (`openai-codex`) is
+project, and location in agentd's `~/agentd/workstation.env`, which login shells
+load. Omp's OpenAI subscription provider (`openai-codex`) is
 separated from its metered `openai` API provider.
 
 Omp's Anthropic subscription classification remains incomplete. Its model JSON
@@ -154,8 +155,10 @@ Claude. Existing provider configuration and credentials remain externally owned.
   command, discarding the token. It refuses off the network or when the
   helper fails, which usually means `~/.claude/aigw-token --setup` is due.
   `pi-agentd-gateway` runs the same check against its provider, whose token
-  command is `droidcli ai-gateway token`. The `pi-vertex` route runs no launch
-  check: the workstation keeps its Google credentials current.
+  command is `droidcli ai-gateway token`. The `pi-vertex` route checks at
+  launch that the Google project, location, and a readable credentials file
+  are present, since Pi answers a missing one with a hint to log in with an
+  API key, and it clears `GOOGLE_CLOUD_API_KEY`, which Pi would prefer.
 - Gemini introspects `gemini --acp` where available. Discovery disables telemetry
   and traces and requires usage statistics already disabled in user settings.
   The included route requires an `oauth-personal` login and clears API-key

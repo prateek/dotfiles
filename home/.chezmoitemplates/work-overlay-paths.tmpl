@@ -25,7 +25,7 @@
       "enabled" (and $f.private_overlay (ne $repo ""))
       "repo" $repo
       "ref" (dig "ref" "" $wo)
-      "subdir" (dig "subdir" "" $wo)
+      "subdir" (dig "subdir" "" $wo | trimSuffix "/")
       "clone" $clone
       "root" $root
       "docs" (joinPath $root "agents/docs")

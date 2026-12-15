@@ -276,9 +276,26 @@ class AcpxRoutingTests(RepoTestCase):
         self.assertEqual((chosen["route"], chosen["model"], chosen["native_only"]),
                          ("pi-vertex", "gemini-4-neon", False))
         self.assertEqual(chosen["argv"], [
-            "env", "-u", "ACPX_PI_THINKING", "ACPX_PI_MODEL=gemini-4-neon", "ACPX_PI_PROVIDER=google-vertex",
+            "env", "-u", "ACPX_PI_THINKING", "-u", "GOOGLE_CLOUD_API_KEY",
+            "ACPX_PI_MODEL=gemini-4-neon", "ACPX_PI_PROVIDER=google-vertex",
             "ACPX_PI_THINKING=medium", f"PI_ACP_PI_COMMAND={ROOT / 'scripts/acpx/pi-rpc'}", "PI_TELEMETRY=0", "pi-acp",
         ])
+        # Pi would answer a missing setting with a hint to log in; launch names what is missing.
+        env = self.fake_binary("pi-acp", "print('launched')\n")
+        credentials = self.work / "adc.json"
+        credentials.write_text("{}")
+        ready = {"GOOGLE_CLOUD_PROJECT": "project", "GOOGLE_CLOUD_LOCATION": "global",
+                 "GOOGLE_APPLICATION_CREDENTIALS": str(credentials)}
+        self.assertEqual(self.cli("run", "aneon", env=env | ready).stdout, b"launched\n")
+        for name in ready:
+            with self.subTest(missing=name):
+                lacking = env | ready | {name: ""}
+                if name == "GOOGLE_APPLICATION_CREDENTIALS":
+                    lacking[name] = str(self.work / "missing.json")
+                result = self.cli("run", "aneon", env=lacking, expected_status=2)
+                self.assertIn(b"Vertex AI needs", result.stderr)
+                self.assertIn(b"workstation.env", result.stderr)
+                self.assertEqual(result.stdout, b"")
 
     def test_unranked_gemini_family_leaves_per_model_shortcuts_working_until_a_sourced_pick(self):
         # The gateway catalog names Gemini models without capability metadata.

@@ -22,17 +22,37 @@ fi
 {{- if $wo.subdir }}
 subdir={{ $wo.subdir | squote }}
 paths=("$subdir")
+listing="$subdir/sparse-paths"
+# A lazy blob fetch must not stop the apply on a credential prompt.
+export GIT_TERMINAL_PROMPT=0
 # Read from HEAD: a first clone has not checked the overlay directory out yet.
-if listed="$(git -C "$clone" show "HEAD:$subdir/sparse-paths" 2>/dev/null)"; then
+if ! present="$(git -C "$clone" ls-tree --name-only HEAD -- "$listing")"; then
+  warn "work overlay: cannot read the tree at HEAD; keeping the current sparse checkout."
+  exit 0
+fi
+if [ -n "$present" ]; then
+  if ! listed="$(git -C "$clone" show "HEAD:$listing")"; then
+    warn "work overlay: cannot read $listing; keeping the current sparse checkout."
+    exit 0
+  fi
   while IFS= read -r path; do
+    path="${path%$'\r'}"
     case "$path" in
       '' | '#'*) ;;
-      /* | .. | ../* | */.. | */../*) warn "work overlay: ignoring sparse path $path, which leaves the repo." ;;
-      *) paths+=("$path") ;;
+      -* | /* | .. | ../* | */.. | */../*) warn "work overlay: ignoring sparse path $path in $listing." ;;
+      *)
+        if [ -z "$(git -C "$clone" ls-tree -d --name-only HEAD -- "$path")" ]; then
+          warn "work overlay: $listing lists $path, which is not a directory at HEAD; ignoring it."
+        else
+          paths+=("$path")
+        fi
+        ;;
     esac
   done <<< "$listed"
 fi
-git -C "$clone" sparse-checkout set --cone "${paths[@]}"
+if ! git -C "$clone" sparse-checkout set --cone "${paths[@]}"; then
+  warn "work overlay: git refused the sparse checkout ${paths[*]}; keeping the current one."
+fi
 {{- else }}
 git -C "$clone" sparse-checkout disable
 {{- end }}

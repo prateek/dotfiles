@@ -1,8 +1,9 @@
 # Routes describe provider contracts. agent_clis selects their owning agent.
 # Access marks included subscriptions/employer access, local inference, or paid APIs.
-# `employer = true` marks a route whose access the employer provides; a
-# personal login is rejected there. `feature` declares a route only where that
-# machines.toml feature is on.
+# `employer = true` marks a route whose access the employer provides, so its
+# provider's models count as included; each such route keeps a personal
+# credential out, and its comment says how. `feature` declares a route only
+# where that machines.toml feature is on.
 [acpx_harnesses.routes.local]
 agent = "omp"
 access = "local"
@@ -104,9 +105,9 @@ requires = ["pi", "node"]
 catalog = "pi"
 native_only = true
 
-# Pi reaches GPT and Gemini only through DAYJOB's AI gateway, whose provider
-# the pi_ai_gateway feature links into ~/.pi/agent/models.json, so the route
-# follows that feature. The provider runs the gateway's token helper itself,
+# On the work laptop Pi reaches GPT and Gemini through DAYJOB's AI gateway,
+# whose provider the pi_ai_gateway feature links into ~/.pi/agent/models.json,
+# so the route follows that feature. The provider runs the gateway's token helper itself,
 # so the route needs no provider environment; launch checks that the gateway
 # is reachable and the helper returns a token.
 [acpx_harnesses.routes.pi-gateway]
@@ -140,9 +141,10 @@ credential_check = "pi-gateway"
 env = { PI_TELEMETRY = "0" }
 
 # On a devbox Pi calls Vertex AI for Gemini directly, as agentd's pi backend
-# does there, so the route follows the pi_vertex feature. Pi reads the box's
-# Google credentials, project, and location from the environment the
-# workstation exports, so the route keeps them and adds nothing.
+# does there. Pi takes the project, location, and credentials from
+# ~/agentd/workstation.env, which login shells load, and trusts them as the
+# employer's. Launch checks they are present, since Pi's own error points at
+# an API key instead, and an ambient API key would outrank them.
 [acpx_harnesses.routes.pi-vertex]
 agent = "pi"
 feature = "pi_vertex"
@@ -153,7 +155,9 @@ providers = ["google-vertex"]
 families = ["gemini", "neon", "argon", "carbon", "hydrogen"]
 requires = ["pi", "node", "pi-acp"]
 catalog = "pi"
+credential_check = "google-vertex"
 env = { PI_TELEMETRY = "0" }
+unset_env = ["GOOGLE_CLOUD_API_KEY"]
 
 [acpx_harnesses.routes.gemini]
 agent = "gemini"

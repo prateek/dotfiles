@@ -45,7 +45,7 @@ def validate(policy):
         route = policy["routes"][name]
         if route["agent"] not in policy["agent_clis"]:
             raise RoutingError(f"{name}: agent is not selected in agent_clis")
-        if route.get("credential_check") not in (None, "pi-gateway"):
+        if route.get("credential_check") not in (None, "pi-gateway", "google-vertex"):
             raise RoutingError(f"{name}: unknown credential check")
     spec = policy["models"]
     if not 0 < spec["ttl_seconds"] <= spec["stale_seconds"]:
@@ -316,8 +316,8 @@ def check_gemini_access(cwd=None):
 def check_pi_gateway(route, env):
     """Refuse a launch that would fail mid-run: off the corporate network, or without a gateway token."""
     path = Path(env.get("PI_CODING_AGENT_DIR") or Path(env.get("HOME", Path.home())) / ".pi/agent") / "models.json"
-    fix = ("`chezmoi apply` links it, from the work overlay under pi_ai_gateway "
-           "or from agentd's pi homes under pi_agentd_gateway")
+    fix = ("`chezmoi apply` links it, to a reviewed copy of the work overlay's under pi_ai_gateway, "
+           "whose `pi gateway` warnings say why a copy is missing, or to agentd's under pi_agentd_gateway")
     try:
         providers = read_json(path).get("providers")
     except (OSError, ValueError, RoutingError) as error:
@@ -345,6 +345,22 @@ def check_pi_gateway(route, env):
             reason = next((line.strip() for line in reversed(proc.stderr.splitlines()) if line.strip()),
                           f"exit status {proc.returncode}, no token")
             raise RoutingError(f"{name}: the gateway token command failed: {reason}")
+
+
+def check_google_vertex(env):
+    """Refuse a launch Pi would fail with a misleading `/login` hint: no project, location, or credentials."""
+    missing = []
+    if not (env.get("GOOGLE_CLOUD_PROJECT") or env.get("GCLOUD_PROJECT")):
+        missing.append("GOOGLE_CLOUD_PROJECT")
+    if not env.get("GOOGLE_CLOUD_LOCATION"):
+        missing.append("GOOGLE_CLOUD_LOCATION")
+    credentials = env.get("GOOGLE_APPLICATION_CREDENTIALS") or str(
+        Path(env.get("HOME", Path.home())) / ".config/gcloud/application_default_credentials.json")
+    if not os.access(credentials, os.R_OK):
+        missing.append(f"a readable credentials file ({credentials})")
+    if missing:
+        raise RoutingError("Vertex AI needs " + ", ".join(missing) + "; on a devbox they come from "
+                           "~/agentd/workstation.env, which a login shell loads")
 
 
 def discover(policy):
@@ -710,6 +726,8 @@ def main():
             check_gemini_access(Path.cwd())
         if external.get("credential_check") == "pi-gateway":
             check_pi_gateway(external, route_environment(external))
+        elif external.get("credential_check") == "google-vertex":
+            check_google_vertex(route_environment(external))
         if current_access is not None and current_access != selected["external_access"]:
             raise RoutingError("authentication access source changed; refresh before launching")
         os.execvp(selected["argv"][0], selected["argv"])

@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Dotfiles source-state architecture and validation entrypoints."
 created: 2026-04-27
-updated: 2026-12-14
+updated: 2026-12-15
 related:
   - ../index.md
   - ../adr/0006-chezmoi-migration-prototype.md
@@ -123,12 +123,20 @@ Scripts must be idempotent. A rerun should converge or report a clear blocker.
 - The work overlay can track a file elsewhere in the work repo instead of
   copying it: it commits a relative symlink and lists the target's directory
   in its `sparse-paths` file, which `run_after_36a-work-overlay-sparse` adds
-  to the checkout. Pi's gateway `models.json` arrives that way. Pi runs a
-  provider's `!command` key and sends the key to the provider's host, so
-  `run_after_42-pi-gateway-links` unlinks a tracked `models.json` whose
-  commands or hosts the overlay's `reviewed.json` does not list. The gateway's
-  Pi extensions stay reviewed copies, and the script names any that differ
-  from upstream. On a devbox, `pi_agentd_gateway` links `models.json` to the
+  to the checkout. Pi's gateway `models.json` arrives that way. Pi's links on
+  the laptop never point into the clone, which every apply pulls: they point
+  at reviewed copies under `$XDG_STATE_HOME/dotfiles/pi-gateway`, which
+  `run_after_42-pi-gateway-links` refreshes through
+  `scripts/pi/reviewed-gateway-copies.mjs`. A tracked `models.json` is copied
+  only when every provider matches the entry in the overlay's `reviewed.json`
+  field for field apart from its models, and each model sets only display,
+  pricing, and limit fields. So a model added upstream arrives on the next
+  apply, while a changed, added, removed, or renamed provider, or a model that
+  sets its own endpoint or headers, keeps the last reviewed copy until
+  `reviewed.json` is updated in the work repo. The gateway's Pi extensions
+  must be copies held in the overlay, and the script names any that differ
+  from upstream. `reviewed.json` is a commit in the overlay, not an enforced
+  review: the work repo does not require one. On a devbox, `pi_agentd_gateway` links `models.json` to the
   file agentd generates in its pi agent homes instead, read at template time.
   The apply never writes those homes, so the link appears on the first apply
   after agentd writes the file (on a fresh box, the apply after agentd's first

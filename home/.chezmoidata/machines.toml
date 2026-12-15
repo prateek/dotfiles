@@ -101,7 +101,9 @@ pi_ai_gateway = false
 # Pi calls Vertex AI directly for Gemini, with the box's Google credentials,
 # as agentd's pi backend does on a devbox; the acpx pi-vertex route follows it.
 # Devbox only. It stays beside pi_agentd_gateway, as google-vertex stays beside
-# the gateway in agentd: it serves Gemini on a box whose gateway is off.
+# the gateway in agentd: it serves Gemini on a box whose gateway is off. DAYJOB
+# plans to close direct Vertex access from devboxes around 2027-01-15; the
+# gateway's aigw provider carries the same Gemini models.
 pi_vertex = false
 # Point Pi at the AI gateway agentd configures on a devbox: link
 # ~/.pi/agent/models.json to the one agentd generates in its pi agent homes

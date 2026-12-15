@@ -8,14 +8,17 @@
   `targets` lists every link target relative to the home directory; `links`
   maps the enabled ones to the file they point at; `source` names where those
   come from ("overlay", "agentd", or "" for none); and `owned` lists the
-  directories a stale link would point into.
+  directories a stale link would point into. For the overlay, `files` are the
+  linked files relative to its pi/ directory `pi`, inside the overlay `root`,
+  and `state` holds their reviewed copies.
 
   With the pi_ai_gateway feature on and the overlay enabled, every target links
-  into the work overlay's pi/ directory. Nothing here looks at the clone:
-  .chezmoiignore renders this before the apply refreshes or clones the overlay,
-  so a gate on its files would lag one apply behind. run_after_42-pi-gateway-links
-  warns about a link whose file the overlay lacks, and reviews a models.json
-  the overlay tracks from upstream.
+  to its reviewed copy in `state`, never into the clone, which every apply
+  pulls. run_after_42-pi-gateway-links writes the copies from the overlay
+  through scripts/pi/reviewed-gateway-copies.mjs, which refuses a file that
+  could change where Pi sends requests or what it sends. Nothing here looks at
+  the clone: .chezmoiignore renders this before the apply refreshes or clones
+  the overlay, so a gate on its files would lag one apply behind.
 
   With pi_agentd_gateway on instead, models.json links to the one agentd
   generates in its pi agent homes. agentd writes the same file into every pi
@@ -26,10 +29,10 @@
   never writes agentd's homes, so this reads them as they are; the link
   appears on the first apply after agentd writes the file, and moves or drops
   on the apply after agentd removes that home. The gateway's extensions are
-  the laptop's and stay unlinked. Script 42's review of the overlay's
-  upstream models.json does not apply: agentd generates this one from the
-  box's devbox config, and whatever can write agentd's homes already runs as
-  this user.
+  the laptop's and stay unlinked. The review of the overlay's files does not
+  apply, so the link goes straight to agentd's file: agentd generates it from
+  the box's devbox config, and whatever can write agentd's homes already runs
+  as this user.
 
   The two features name different providers (aigw-gpt, aigw) with their own
   acpx routes, so a machine with both on fails here rather than declare a
@@ -38,6 +41,7 @@
 {{- $f := includeTemplate "features.tmpl" . | fromJson -}}
 {{- $wo := includeTemplate "work-overlay-paths.tmpl" . | fromJson -}}
 {{- $agentd := joinPath .chezmoi.homeDir "agentd/homes" -}}
+{{- $state := joinPath (dig "xdg_state_dir" (joinPath .chezmoi.homeDir ".local/state") .) "dotfiles/pi-gateway" -}}
 {{- $files := list "models.json" "extensions/anthropic-models.ts" "extensions/no-bedrock.ts" -}}
 {{- if and $f.pi_ai_gateway (dig "pi_agentd_gateway" false $f) -}}
 {{-   fail "pi-gateway-links.tmpl: pi_ai_gateway and pi_agentd_gateway are both on; turn one off in machines.toml" -}}
@@ -47,7 +51,7 @@
 {{- if and $f.pi_ai_gateway $wo.enabled -}}
 {{-   $source = "overlay" -}}
 {{-   range $file := $files -}}
-{{-     $sources = set $sources $file (joinPath $wo.pi $file) -}}
+{{-     $sources = set $sources $file (joinPath $state $file) -}}
 {{-   end -}}
 {{- else if $f.pi_agentd_gateway -}}
 {{-   $generated := glob (joinPath $agentd "*/.pi/agent/models.json") -}}
@@ -65,4 +69,5 @@
 {{-     $links = set $links $target (get $sources $file) -}}
 {{-   end -}}
 {{- end -}}
-{{- dict "source" $source "owned" (list $wo.clone $agentd) "targets" $targets "links" $links | toJson -}}
+{{- dict "source" $source "owned" (list $wo.clone $agentd $state) "targets" $targets "links" $links
+      "root" $wo.root "pi" $wo.pi "state" $state "files" $files | toJson -}}
