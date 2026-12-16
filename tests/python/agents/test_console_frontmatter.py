@@ -128,6 +128,19 @@ class ConsoleFrontmatterTests(ConsoleCase):
         self.assertTrue(new.count("old text") == 0, "the old text must be gone")
         self.assertTrue(parse_text(new).values["description"] == "new text\nmore of it", "the edited file re-parses to the new text")
 
+    def test_parse_reads_a_file_without_translating_line_endings(self):
+        import tempfile
+        from pathlib import Path
+
+        from skill_console.frontmatter import parse
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "SKILL.md"
+            path.write_bytes(b"---\r\nname: crlf\r\ndescription: d\r\n---\r\n\r\n# Body\r\n")
+            fm = parse(path)
+        self.assertTrue(fm.line_ending == "\r\n", f"line ending {fm.line_ending!r}")
+        self.assertTrue(fm.values["name"] == "crlf", repr(fm.values))
+
     def test_add_and_delete_keys(self):
         from skill_console.frontmatter import FrontmatterError, edit, parse_text
 

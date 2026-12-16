@@ -54,7 +54,9 @@ class Frontmatter:
 
 def parse(path: Path) -> Frontmatter:
     try:
-        text = path.read_text(encoding="utf-8", newline="")
+        # Decoding bytes keeps line endings as read_text(newline="") would, which needs
+        # Python 3.13; apply-time scripts import this under whatever python3 the shell has.
+        text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise FrontmatterError(f"{path}: {exc}") from exc
     return parse_text(text, path=path)
