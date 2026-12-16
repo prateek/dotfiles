@@ -61,7 +61,7 @@ else
 fi
 
 {{- if hasKey $a.selected "pi" }}
-# pi-claude-marketplace reconciles by name, so a moved plugin version only lands through its update.
+# With autoapply off, a Pi load installs nothing; the refresher runs /claude:plugin apply to converge Pi to claude-plugins.json.
 refresher="{{ .chezmoi.sourceDir }}/../.agents/skills/agent-skill-management/scripts/refresh-pi-plugins"
 [ -x "$refresher" ] || die "Pi plugin refresher is missing or not executable: $refresher"
 have pi || die "pi is listed in agent_clis but not on PATH; install it before Pi plugins can refresh."

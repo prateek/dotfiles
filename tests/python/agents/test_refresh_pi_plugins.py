@@ -95,6 +95,14 @@ FAKE_PI = textwrap.dedent("""\
         if message == "/claude:plugin apply --scope user":
             if mode == "extension_error":
                 emit({{"type": "extension_error", "extensionPath": "command:claude:plugin", "error": "boom"}})
+            elif mode == "failed":
+                # A failed install: the entry has a summary, and only its row names the plugin and cause.
+                emit({{"type": "entry_appended", "entry": {{"type": "custom", "customType": "claude-plugin", "data": {{
+                    "severity": "info", "kind": "reconcile-applied-cascade", "summary": "A plugin operation has failed.",
+                    "marketplaces": [{{"name": "prateek-local", "plugins": [
+                        {{"status": "installed", "id": "core@prateek-local", "reasons": [], "version": "1.6.1"}},
+                        {{"status": "failed", "id": "crit@prateek-local", "reasons": ["permission denied"],
+                         "cause": {{"causeChain": ["EACCES: open skills/crit/SKILL.md"], "truncated": False}}}}]}}]}}}}}})
             elif mode != "ignore":
                 apply_config()
             if mode == "warn":
@@ -187,6 +195,14 @@ class RefreshPiPluginsTests(RepoTestCase):
         self.assertEqual(self.staged(), {"core": "1.6.1", "crit": "1.1.0"})
         result = self.run_refresh("update")
         self.assertIn(b"match their manifests (2 enabled)", result.stdout)
+
+    def test_a_failed_install_names_the_plugin_and_its_cause_even_with_a_summary(self):
+        self.write_state("1.6.1", crit=None)
+        result = self.run_refresh("failed", status=1)
+        self.assertIn(b"A plugin operation has failed.; failed crit@prateek-local {permission denied}: "
+                      b"EACCES: open skills/crit/SKILL.md", result.stderr)
+        self.assertNotIn(b"installed core@prateek-local", result.stderr + result.stdout)
+        self.assertIn(b"still behind after the refresh: crit None -> 1.1.0", result.stderr)
 
     def test_a_state_the_extension_refuses_fails_with_the_reset_to_run(self):
         result = self.run_refresh("refused", status=1)

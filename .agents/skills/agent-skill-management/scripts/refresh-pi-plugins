@@ -163,11 +163,19 @@ class PiRpc:
                 data = entry.get("data", {})
                 if data.get("kind") == "state-generation-refused":
                     self.refused_state = str(data.get("found"))
-                report(data.get("severity"), describe(data))
+                report("error" if has_failure(data) else data.get("severity"), describe(data))
         elif kind == "extension_error":
             error = f"{record.get('extensionPath', 'extension')}: {record.get('error', 'unknown error')}"
             self.extension_errors.append(error)
             print(f"pi extension error: {error}", file=sys.stderr, flush=True)
+
+
+def plugin_rows(data: dict) -> list[dict]:
+    return [plugin for market in data.get("marketplaces", []) for plugin in market.get("plugins", [])]
+
+
+def has_failure(data: dict) -> bool:
+    return any(plugin.get("status") == "failed" for plugin in plugin_rows(data))
 
 
 def plugin_row(plugin: dict) -> str:
@@ -177,14 +185,22 @@ def plugin_row(plugin: dict) -> str:
         change = f" {plugin['version']}"
     else:
         change = ""
+    if reasons := plugin.get("reasons"):
+        change += " {" + ", ".join(reasons) + "}"
+    if cause := plugin.get("cause", {}).get("causeChain"):
+        change += f": {cause[0]}"
     return f"{plugin.get('status')} {plugin.get('id', plugin.get('name'))}{change}"
 
 
 def describe(data: dict) -> str:
-    """One line for an extension entry: its text, or its kind with per-plugin rows or scope details."""
+    """One line for an extension entry: its text, or its kind with per-plugin rows or scope details.
+
+    A summary such as "A plugin operation has failed." names no plugin, so failed rows follow it.
+    """
     if text := data.get("summary") or data.get("text"):
-        return text
-    rows = [plugin_row(plugin) for market in data.get("marketplaces", []) for plugin in market.get("plugins", [])]
+        failed = [plugin_row(plugin) for plugin in plugin_rows(data) if plugin.get("status") == "failed"]
+        return "; ".join([text, *failed])
+    rows = [plugin_row(plugin) for plugin in plugin_rows(data)]
     if not rows:
         rows = [f"{key} {data[key]}" for key in ("scope", "found") if key in data]
     if not rows and (label := data.get("tally", {}).get("label")):
