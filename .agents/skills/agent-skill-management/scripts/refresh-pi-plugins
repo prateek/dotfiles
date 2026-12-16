@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """Bring Pi's enabled prateek-local plugins up to their live manifest versions.
 
-pi-claude-marketplace reconciles plugins by name, not version, so a plugin whose
-source moved to a new version keeps the snapshot it staged earlier. This runs the
-extension's own version-aware update through pi's RPC mode, then checks
+With autoapply off, a pi-claude-marketplace load installs nothing, so a plugin
+that claude-plugins.json declares, or a newer version of one, reaches Pi only
+through `/claude:plugin apply`. That converges the user scope to the config: it
+installs declared plugins that are missing and moves installed ones to the version
+their marketplace offers. This runs it through pi's RPC mode, then checks
 state.json against each enabled plugin's plugin.json and exits nonzero if any is
-still behind. When state already matches, it does not start pi.
+missing or behind. When state already matches, it does not start pi.
 
 Pi answers an extension command only after its handler resolves, so a response
-means the update has finished. REFRESH_PI_TIMEOUT_SECONDS bounds the pi session.
+means the command has finished. REFRESH_PI_TIMEOUT_SECONDS bounds the pi session.
 """
 from __future__ import annotations
 
@@ -31,8 +33,9 @@ CONFIG = PI_AGENT / "claude-plugins.json"
 STATE = PI_AGENT / "pi-claude-marketplace/state.json"
 COMMANDS = [
     f"/{EXTENSION_COMMAND} marketplace update {MARKETPLACE}",
-    f"/{EXTENSION_COMMAND} update @{MARKETPLACE}",
+    f"/{EXTENSION_COMMAND} apply --scope user",
 ]
+RESET_COMMAND = f"/{EXTENSION_COMMAND} reset --scope user --keep-data"
 
 
 class RefreshError(Exception):
@@ -82,6 +85,7 @@ class PiRpc:
         self.timed_out = threading.Event()
         self.eof = False
         self.extension_errors: list[str] = []
+        self.refused_state: str | None = None
         threading.Thread(target=self._read, daemon=True).start()
         self.watchdog = threading.Timer(timeout, self._expire)
         self.watchdog.start()
@@ -157,11 +161,52 @@ class PiRpc:
             entry = record.get("entry", {})
             if entry.get("customType") == EXTENSION_ENTRY_TYPE:
                 data = entry.get("data", {})
-                report(data.get("severity"), data.get("summary") or data.get("text") or json.dumps(data))
+                if data.get("kind") == "state-generation-refused":
+                    self.refused_state = str(data.get("found"))
+                report("error" if has_failure(data) else data.get("severity"), describe(data))
         elif kind == "extension_error":
             error = f"{record.get('extensionPath', 'extension')}: {record.get('error', 'unknown error')}"
             self.extension_errors.append(error)
             print(f"pi extension error: {error}", file=sys.stderr, flush=True)
+
+
+def plugin_rows(data: dict) -> list[dict]:
+    return [plugin for market in data.get("marketplaces", []) for plugin in market.get("plugins", [])]
+
+
+def has_failure(data: dict) -> bool:
+    return any(plugin.get("status") == "failed" for plugin in plugin_rows(data))
+
+
+def plugin_row(plugin: dict) -> str:
+    if "to" in plugin:
+        change = f" {plugin.get('from')} -> {plugin['to']}"
+    elif "version" in plugin:
+        change = f" {plugin['version']}"
+    else:
+        change = ""
+    if reasons := plugin.get("reasons"):
+        change += " {" + ", ".join(reasons) + "}"
+    if cause := plugin.get("cause", {}).get("causeChain"):
+        change += f": {cause[0]}"
+    return f"{plugin.get('status')} {plugin.get('id', plugin.get('name'))}{change}"
+
+
+def describe(data: dict) -> str:
+    """One line for an extension entry: its text, or its kind with per-plugin rows or scope details.
+
+    A summary such as "A plugin operation has failed." names no plugin, so failed rows follow it.
+    """
+    if text := data.get("summary") or data.get("text"):
+        failed = [plugin_row(plugin) for plugin in plugin_rows(data) if plugin.get("status") == "failed"]
+        return "; ".join([text, *failed])
+    rows = [plugin_row(plugin) for plugin in plugin_rows(data)]
+    if not rows:
+        rows = [f"{key} {data[key]}" for key in ("scope", "found") if key in data]
+    if not rows and (label := data.get("tally", {}).get("label")):
+        rows = [f"{label}, nothing to change"]
+    kind = data.get("kind", "entry")
+    return f"{kind}: {'; '.join(rows)}" if rows else kind
 
 
 def report(severity: str | None, text: str | None) -> None:
@@ -182,6 +227,10 @@ def run_refresh(timeout: float) -> None:
             response = pi.request({"id": f"refresh-{index}", "type": "prompt", "message": message})
             if not response.get("success") or response.get("data", {}).get("disposition") != "handled":
                 raise RefreshError(f"pi did not handle {message!r}: {json.dumps(response)}")
+            if pi.refused_state is not None:
+                raise RefreshError(
+                    f"pi-claude-marketplace does not read this user state.json (schema version {pi.refused_state}); "
+                    f"run {RESET_COMMAND} in pi, then apply again")
             if pi.extension_errors:
                 raise RefreshError(f"{message!r} raised an extension error")
     except BaseException:

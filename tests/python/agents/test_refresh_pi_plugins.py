@@ -8,10 +8,12 @@ from tests.support.python import ROOT, RepoTestCase
 
 SCRIPT = ROOT / ".agents/skills/agent-skill-management/scripts/refresh-pi-plugins"
 
-# Stands in for pi's RPC mode with pi-claude-marketplace loaded. It logs each request
+# Stands in for pi's RPC mode with pi-claude-marketplace 0.24 loaded. It logs each request
 # and answers like pi 1.10: get_commands lists the extension command, and a prompt for
-# it is answered only after the handler finishes. In RPC mode the extension reports
-# through entry_appended records. FAKE_PI_MODE selects a failure to imitate.
+# it is answered only after the handler finishes. Its apply converges the user scope to
+# claude-plugins.json: it installs declared plugins that are missing and moves installed
+# ones to their manifest version. In RPC mode the extension reports through
+# entry_appended records. FAKE_PI_MODE selects a failure to imitate.
 FAKE_PI = textwrap.dedent("""\
     #!{python}
     import json, os, sys
@@ -20,7 +22,9 @@ FAKE_PI = textwrap.dedent("""\
     log = Path(os.environ["FAKE_PI_LOG"])
     mode = os.environ["FAKE_PI_MODE"]
     market = Path(os.environ["FAKE_PI_MARKET"])
-    state = Path(os.environ["HOME"]) / ".pi/agent/pi-claude-marketplace/state.json"
+    agent = Path(os.environ["HOME"]) / ".pi/agent"
+    config = agent / "claude-plugins.json"
+    state = agent / "pi-claude-marketplace/state.json"
 
 
     def record(text):
@@ -38,13 +42,25 @@ FAKE_PI = textwrap.dedent("""\
                                                    "data": {{"severity": severity, "summary": summary}}}}}})
 
 
-    def apply_update():
+    def apply_config():
+        declared = [key.split("@")[0] for key, value in json.loads(config.read_text())["plugins"].items()
+                    if key.endswith("@prateek-local") and value.get("enabled")]
         data = json.loads(state.read_text())
-        for name, plugin in data["marketplaces"]["prateek-local"]["plugins"].items():
-            manifest = market / "plugins" / name / ".claude-plugin/plugin.json"
-            plugin["version"] = json.loads(manifest.read_text())["version"]
+        plugins = data["marketplaces"]["prateek-local"]["plugins"]
+        rows = []
+        for name in declared:
+            version = json.loads((market / "plugins" / name / ".claude-plugin/plugin.json").read_text())["version"]
+            current = plugins.get(name, {{}}).get("version")
+            if current is None:
+                rows.append({{"status": "installed", "id": name + "@prateek-local", "version": version}})
+            elif current != version:
+                rows.append({{"status": "updated", "id": name + "@prateek-local", "from": current, "to": version}})
+            plugins[name] = {{"version": version}}
         state.write_text(json.dumps(data))
-        entry("info", "Plugin update: 1 updated")
+        # Like the real extension, a cascade entry carries per-plugin rows and no summary.
+        emit({{"type": "entry_appended", "entry": {{"type": "custom", "customType": "claude-plugin", "data": {{
+            "severity": "info", "kind": "reconcile-applied-cascade",
+            "marketplaces": [{{"name": "prateek-local", "plugins": rows}}]}}}}}})
 
 
     record("start")
@@ -69,14 +85,26 @@ FAKE_PI = textwrap.dedent("""\
             continue
         if mode == "garbage":
             sys.stdout.write("stray console.log from an extension\\n")
-        if mode == "dialog" and message.startswith("/claude:plugin marketplace"):
+        if mode == "refused":
+            # 0.24 refuses every command on a state.json that an earlier release wrote.
+            emit({{"type": "entry_appended", "entry": {{"type": "custom", "customType": "claude-plugin", "data": {{
+                "severity": "error", "kind": "state-generation-refused", "scope": "user", "found": "3"}}}}}})
+        elif mode == "dialog" and message.startswith("/claude:plugin marketplace"):
             emit({{"type": "extension_ui_request", "id": "d1", "method": "confirm", "title": "Trust?"}})
             record("dialog reply " + sys.stdin.readline().strip())
-        if message == "/claude:plugin update @prateek-local":
+        if message == "/claude:plugin apply --scope user":
             if mode == "extension_error":
                 emit({{"type": "extension_error", "extensionPath": "command:claude:plugin", "error": "boom"}})
+            elif mode == "failed":
+                # A failed install: the entry has a summary, and only its row names the plugin and cause.
+                emit({{"type": "entry_appended", "entry": {{"type": "custom", "customType": "claude-plugin", "data": {{
+                    "severity": "info", "kind": "reconcile-applied-cascade", "summary": "A plugin operation has failed.",
+                    "marketplaces": [{{"name": "prateek-local", "plugins": [
+                        {{"status": "installed", "id": "core@prateek-local", "reasons": [], "version": "1.6.1"}},
+                        {{"status": "failed", "id": "crit@prateek-local", "reasons": ["permission denied"],
+                         "cause": {{"causeChain": ["EACCES: open skills/crit/SKILL.md"], "truncated": False}}}}]}}]}}}}}})
             elif mode != "ignore":
-                apply_update()
+                apply_config()
             if mode == "warn":
                 entry("warning", "Warning: one plugin skipped")
         disposition = "started" if mode == "unhandled" else "handled"
@@ -119,12 +147,18 @@ class RefreshPiPluginsTests(RepoTestCase):
         self.state.parent.mkdir(parents=True)
         self.write_state("1.2.1")
 
-    def write_state(self, core: str):
-        self.state.write_text(json.dumps({"marketplaces": {"prateek-local": {"plugins": {
-            "core": {"version": core}, "crit": {"version": "1.1.0"}}}}}))
+    def write_state(self, core: str, *, crit: str | None = "1.1.0"):
+        plugins = {"core": {"version": core}}
+        if crit is not None:
+            plugins["crit"] = {"version": crit}
+        self.state.write_text(json.dumps({"marketplaces": {"prateek-local": {"plugins": plugins}}}))
+
+    def staged(self) -> dict[str, str]:
+        plugins = json.loads(self.state.read_text())["marketplaces"]["prateek-local"]["plugins"]
+        return {name: plugin["version"] for name, plugin in plugins.items()}
 
     def core_version(self) -> str:
-        return json.loads(self.state.read_text())["marketplaces"]["prateek-local"]["plugins"]["core"]["version"]
+        return self.staged()["core"]
 
     def requests(self) -> list[str]:
         return self.log.read_text().splitlines()
@@ -139,18 +173,43 @@ class RefreshPiPluginsTests(RepoTestCase):
         self.assertNotIn(b"Traceback", result.stderr)
         return result
 
-    def test_a_stale_plugin_is_refreshed_through_the_extension_update_in_order(self):
+    def test_a_stale_plugin_is_refreshed_through_the_extension_apply_in_order(self):
         result = self.run_refresh("update")
         self.assertIn("core 1.2.1 -> 1.6.1", result.stdout.decode())
-        self.assertIn("Plugin update: 1 updated", result.stdout.decode())
+        self.assertIn("reconcile-applied-cascade: updated core@prateek-local 1.2.1 -> 1.6.1", result.stdout.decode())
         self.assertIn(b"plugins refreshed (2 enabled)", result.stdout)
         self.assertEqual(self.core_version(), "1.6.1")
         self.assertEqual(self.requests(), [
             "start",
             "get_commands",
             "/claude:plugin marketplace update prateek-local",
-            "/claude:plugin update @prateek-local",
+            "/claude:plugin apply --scope user",
         ])
+
+    def test_an_enabled_plugin_pi_never_installed_is_installed_instead_of_failing(self):
+        self.write_state("1.6.1", crit=None)
+        result = self.run_refresh("update")
+        self.assertIn("behind their manifests: crit None -> 1.1.0", result.stdout.decode())
+        self.assertIn("reconcile-applied-cascade: installed crit@prateek-local 1.1.0", result.stdout.decode())
+        self.assertIn(b"plugins refreshed (2 enabled)", result.stdout)
+        self.assertEqual(self.staged(), {"core": "1.6.1", "crit": "1.1.0"})
+        result = self.run_refresh("update")
+        self.assertIn(b"match their manifests (2 enabled)", result.stdout)
+
+    def test_a_failed_install_names_the_plugin_and_its_cause_even_with_a_summary(self):
+        self.write_state("1.6.1", crit=None)
+        result = self.run_refresh("failed", status=1)
+        self.assertIn(b"A plugin operation has failed.; failed crit@prateek-local {permission denied}: "
+                      b"EACCES: open skills/crit/SKILL.md", result.stderr)
+        self.assertNotIn(b"installed core@prateek-local", result.stderr + result.stdout)
+        self.assertIn(b"still behind after the refresh: crit None -> 1.1.0", result.stderr)
+
+    def test_a_state_the_extension_refuses_fails_with_the_reset_to_run(self):
+        result = self.run_refresh("refused", status=1)
+        self.assertIn(b"state-generation-refused: scope user; found 3", result.stderr)
+        self.assertIn(b"run /claude:plugin reset --scope user --keep-data in pi, then apply again", result.stderr)
+        self.assertEqual(self.requests(), ["start", "get_commands", "/claude:plugin marketplace update prateek-local"])
+        self.assertEqual(self.core_version(), "1.2.1")
 
     def test_a_current_state_is_a_no_op_that_does_not_start_pi(self):
         self.write_state("1.6.1")
