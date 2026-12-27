@@ -1,0 +1,5 @@
+design,mesh_mm,solid_web_sag_mm,alternate_sag_mm,global_vm_MPa,root_vm_p95_MPa
+A,3,1.03,1.03,8.0,3.0
+B,3,0.83,1.02,7.0,3.4
+A,2,1.00,1.00,8.0,3.0
+B,2,0.80,0.99,7.0,3.4

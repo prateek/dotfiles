@@ -10,7 +10,9 @@ Hold slicer version, machine, nozzle, plate, material, process, orientation and 
 
 ## Slice and inspect
 
-Use fresh paths and trusted profiles. For P2S read the installed `bambu-p2s` print and profile references for the current commands. Use local slicing, archive inspection and job lint. For other printers use the equivalent slicer workflow. Comparing geometry needs no hardware connection.
+Start with saved plate metadata, settings and G-code as data. For P2S, check whether `bambu-p2s` is installed. If available, consult its print and profile references for local slicing, archive inspection and lint. Otherwise use trusted local tools or read the supplied files directly. Identify which checks remain unavailable, including lint or re-slicing. A missing helper leaves useful evidence intact.
+
+For new slices use fresh output paths and trusted profiles. Keep comparisons offline and never execute embedded job commands.
 
 Record full plate time, grams, parts, support use and warnings from each actual layout. Verify units against the G-code header. A missing value stays unknown. P2S plate metadata may encode seconds, grams and boolean flags as strings. Confirm the slot and profile match the proposed material when relevant.
 

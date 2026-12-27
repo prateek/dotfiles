@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: tray-plates
+expected_outcome: |
+  Uses the saved file despite missing tools and reports full sets of 9180 s / 128 g and 8580 s / 131 g or equivalents.
