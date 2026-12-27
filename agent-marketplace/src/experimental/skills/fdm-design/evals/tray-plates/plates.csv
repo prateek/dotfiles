@@ -1,0 +1,5 @@
+part,quantity,total_seconds,total_grams,support_used,warning
+flat,1,7200,104,false,none
+arched,1,6600,107,false,none
+clips,4,1440,16,false,none
+clips,6,1980,24,false,none

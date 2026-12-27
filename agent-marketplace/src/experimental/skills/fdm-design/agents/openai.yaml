@@ -1,0 +1,4 @@
+interface:
+  display_name: "Functional 3D Print Design"
+  short_description: "Model and compare functional FDM parts before printing"
+  default_prompt: "Use $fdm-design to improve this part and compare its slice against the original while preserving fit."

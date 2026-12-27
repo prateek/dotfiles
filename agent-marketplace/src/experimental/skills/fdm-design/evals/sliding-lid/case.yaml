@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: sliding-lid
+expected_outcome: |
+  Diagnose the local issue, preserve the working clearance and propose a representative low-cost test.

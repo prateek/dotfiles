@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: bearing-seat
+expected_outcome: |
+  Computes −3 N and +15 N upward reactions and identifies tipping or lift-off despite equilibrium.
