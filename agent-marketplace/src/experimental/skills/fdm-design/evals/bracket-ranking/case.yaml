@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: bracket-ranking
+expected_outcome: |
+  Recognize an unstable ranking and distinguish numerical convergence, calibration and validation from time-dependent evidence.
