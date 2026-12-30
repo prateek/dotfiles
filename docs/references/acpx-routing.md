@@ -3,7 +3,7 @@ status: current
 doc_type: reference
 summary: "Machine model discovery, agent-selected capability shortcuts, native delegation, access policy, and cache diagnostics."
 created: 2026-09-22
-updated: 2026-12-15
+updated: 2026-12-30
 related:
   - ../research/cursor-acp-model-selection.md
   - ../adr/0056-agent-selected-model-routing.md
@@ -161,7 +161,20 @@ Claude. Existing provider configuration and credentials remain externally owned.
   launch that the Google project, location, and a readable credentials file
   are present, since Pi answers a missing one with a hint to log in with an
   API key, and it clears `GOOGLE_CLOUD_API_KEY`, which Pi would prefer.
-- Gemini introspects `gemini --acp` where available. Discovery disables telemetry
+- Personal and homelab profiles select Antigravity alongside Gemini CLI.
+  Supply a signed-in `agy` on PATH. Chezmoi leaves its installation and
+  account to the user. Discovery and launch use `agy acp --disable-telemetry`
+  with API key, gateway and application credential overrides cleared.
+  The route uses the signed-in account as included access. Check
+  `problems.agy` in the refresh output if the CLI or account is unavailable.
+  The separate Gemini CLI login has no bearing on this route.
+- Antigravity's ACP model picker supplies the exact selector. Discovery
+  switches models in a prompt-free session to read each one's `thought_level`
+  choices and default. For example, `gemini-4-neon-high` in the legacy list
+  can mean model `gemini-4-neon` with thinking `high`. The guard confirms
+  both settings on new and loaded sessions before passing prompts through.
+  Use the returned `acpx_agent` without a separate model override.
+- Gemini CLI introspects `gemini --acp` where available. Discovery disables telemetry
   and traces and requires usage statistics already disabled in user settings.
   The included route requires an `oauth-personal` login and clears API-key
   overrides; metered Gemini providers remain available through paid API routes.

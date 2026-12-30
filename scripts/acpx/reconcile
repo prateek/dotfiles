@@ -2,6 +2,7 @@
 """Discover machine model catalogs and validate selections supplied by the calling agent."""
 
 import argparse
+from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
@@ -23,7 +24,7 @@ import urllib.parse
 LEGACY_ALIASES = {"agpt", "agptx", "agptw", "aopus", "aopusx", "afable", "afablex", "agemini"}
 # Reports bake launch argv at commit time; bump this when launch() changes that
 # contract so an existing selection is re-made instead of executed as cached.
-LAUNCH_VERSION = 3
+LAUNCH_VERSION = 4
 
 
 class RoutingError(Exception):
@@ -101,50 +102,245 @@ def stop(proc):
         proc.wait()
 
 
-def acp_catalog(argv, env):
+def send_json(stream, message):
+    stream.write((json.dumps(message) + "\n").encode())
+    stream.flush()
+
+
+class AcpStream:
+    """Keep unread lines across synchronous ACP requests and ordinary relay traffic."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.buffer = b""
+
+    def read(self):
+        chunk = os.read(self.stream.fileno(), 65536)
+        self.buffer += chunk
+        return bool(chunk)
+
+    def messages(self):
+        while b"\n" in self.buffer:
+            line, self.buffer = self.buffer.split(b"\n", 1)
+            message = json.loads(line)
+            if not isinstance(message, dict):
+                raise RoutingError("invalid ACP message")
+            yield message
+
+
+def acp_request(proc, server, number, method, params, *, relay=None):
+    send_json(proc.stdin, {"jsonrpc": "2.0", "id": number, "method": method, "params": params})
+    deadline = time.monotonic() + 30
+    name = "agy" if relay else proc.args[0]
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        while time.monotonic() < deadline:
+            for reply in server.messages():
+                if "method" not in reply and reply.get("id") == number:
+                    if "error" in reply:
+                        error = reply["error"]
+                        code = error.get("code") if isinstance(error, dict) else None
+                        raise RoutingError(f"{name} refused {method} (ACP {code if isinstance(code, int) else 'error'})")
+                    if not isinstance(reply.get("result"), dict):
+                        raise RoutingError(f"{name} returned an invalid {method} response")
+                    return reply["result"]
+                if "method" in reply and "id" in reply:
+                    send_json(proc.stdin, {"jsonrpc": "2.0", "id": reply["id"], "error": {
+                        "code": -32601, "message": "No tools during ACP session setup",
+                    }})
+                elif relay:
+                    relay(reply)
+            if not selector.select(max(0, deadline - time.monotonic())):
+                break
+            if not server.read():
+                raise RoutingError(f"{name} closed during {method}")
+            if len(server.buffer) > 8 * 1024 * 1024:
+                raise RoutingError("ACP setup response exceeded 8 MiB")
+    raise RoutingError(f"{name} timed out during {method}")
+
+
+@contextmanager
+def acp_session(argv, env):
     with tempfile.TemporaryDirectory(prefix="acpx-catalog-") as cwd:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        selector = selectors.DefaultSelector()
-        selector.register(proc.stdout, selectors.EVENT_READ)
-        buffer = b""
+        server = AcpStream(proc.stdout)
+        number = 0
 
-        def send(message):
-            proc.stdin.write((json.dumps(message) + "\n").encode())
-            proc.stdin.flush()
-
-        def request(number, method, params):
-            nonlocal buffer
-            send({"jsonrpc": "2.0", "id": number, "method": method, "params": params})
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                while b"\n" in buffer:
-                    line, buffer = buffer.split(b"\n", 1)
-                    reply = json.loads(line)
-                    if "method" in reply and "id" in reply:
-                        send({"jsonrpc": "2.0", "id": reply["id"], "error": {
-                            "code": -32601, "message": "Catalog discovery does not execute tools",
-                        }})
-                    elif reply.get("id") == number:
-                        if "error" in reply:
-                            raise RoutingError(f"{argv[0]} refused {method} (ACP {reply['error'].get('code')})")
-                        return reply["result"]
-                if selector.select(max(0, deadline - time.monotonic())):
-                    chunk = os.read(proc.stdout.fileno(), 65536)
-                    if not chunk:
-                        raise RoutingError(f"{argv[0]} closed during {method}")
-                    buffer += chunk
-                    if len(buffer) > 8 * 1024 * 1024:
-                        raise RoutingError("ACP catalog response exceeded 8 MiB")
-            raise RoutingError(f"{argv[0]} timed out during {method}")
+        def request(method, params):
+            nonlocal number
+            number += 1
+            return acp_request(proc, server, number, method, params)
 
         try:
-            request(1, "initialize", {"protocolVersion": 1, "clientCapabilities": {},
-                                     "clientInfo": {"name": "dotfiles-catalog", "version": "1"}})
-            return request(2, "session/new", {"cwd": cwd, "mcpServers": []})
+            request("initialize", {"protocolVersion": 1, "clientCapabilities": {},
+                                   "clientInfo": {"name": "dotfiles-catalog", "version": "1"}})
+            yield request("session/new", {"cwd": cwd, "mcpServers": []}), request
         finally:
-            selector.close()
             stop(proc)
+
+
+def acp_catalog(argv, env):
+    with acp_session(argv, env) as (session, _):
+        return session
+
+
+AGY = ["agy", "acp", "--disable-telemetry"]
+
+
+def picker(result, key):
+    options = result.get("configOptions")
+    if not isinstance(options, list) or not all(isinstance(o, dict) for o in options):
+        raise RoutingError("agy: invalid ACP picker list")
+    option = next((o for o in options if o.get("id") == key), None)
+    if option is None:
+        return None, {}
+    choices = option.get("options")
+    current = option.get("currentValue")
+    if (not isinstance(current, str) or not isinstance(choices, list) or
+            not all(isinstance(o, dict) and isinstance(o.get("value"), str) for o in choices)):
+        raise RoutingError(f"agy: unsupported {key} picker format")
+    return current, {o["value"]: o for o in choices}
+
+
+def included_option(option):
+    return option.get("access", "included") == "included"
+
+
+def agy_select(request, session_id, result, model, effort=None):
+    for key, value in (("model", model), ("thought_level", effort)):
+        current, options = picker(result, key)
+        if value is None:
+            if options and current not in options:
+                raise RoutingError(f"agy: missing default {key} for {model}")
+            continue
+        if value not in options:
+            raise RoutingError(f"agy: {key} {value} unavailable for {model}; refresh the catalog")
+        if not included_option(options[value]):
+            raise RoutingError(f"agy: no included access for {model}")
+        if value != current:
+            result = request("session/set_config_option", {
+                "sessionId": session_id, "configId": key, "value": value})
+    confirm_agy(result, model, effort)
+    return result
+
+
+def confirm_agy(result, model, effort):
+    for key, expected in (("model", model), ("thought_level", effort)):
+        current, choices = picker(result, key)
+        if expected is not None and (current != expected or current not in choices):
+            raise RoutingError(f"agy did not confirm {model} with thought_level {effort}; refresh the catalog")
+        if current is not None and not included_option(choices.get(current, {})):
+            raise RoutingError(f"agy: no included access for {model}")
+
+
+def agy_models(route):
+    with acp_session(AGY, route_environment(route)) as (session, request):
+        current, options = picker(session, "model")
+        if current not in options:
+            raise RoutingError("agy: no ACP model picker; check Antigravity sign-in and CLI version")
+        rows, problems = [], []
+        # Confirm the initial selection first. Every other probe explicitly
+        # selects its own model, independent of the previous probe's outcome.
+        for model in sorted(options, key=lambda name: name != current):
+            if not model.startswith("gemini-"):
+                continue
+            info = options[model]
+            try:
+                result = agy_select(request, session["sessionId"], session, model)
+                default, levels = picker(result, "thought_level")
+            except RoutingError as error:
+                problems.append(f"{model}: {error}")
+                continue
+            rows.append({"id": model, "description": info.get("description") or info.get("name", ""),
+                         "efforts": [level for level, option in levels.items() if included_option(option)],
+                         "default_effort": default})
+        if not rows and not problems:
+            problems.append("agy: no accessible Gemini models")
+        catalog = {"models": rows}
+        if problems:
+            catalog["error"] = "; ".join(problems)
+        return catalog
+
+
+def agy_bridge(selected):
+    """Confirm session settings before releasing the session reply or reading a prompt."""
+    proc = subprocess.Popen(selected["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    sessions = set()
+    client = AcpStream(sys.stdin.buffer)
+    server = AcpStream(proc.stdout)
+
+    def relay(reply):
+        if reply.get("method") == "session/update":
+            params = reply["params"]
+            update = params["update"]
+            if params["sessionId"] in sessions and update.get("sessionUpdate") == "config_option_update":
+                confirm_agy(update, selected["external_model"], selected["effective_effort"])
+        send_json(sys.stdout.buffer, reply)
+
+    def open_session(message):
+        # Reuse the client's request id only after agy has answered it. ACPX
+        # sees one reply, with the final picker state even on a resumed session.
+        def request(method, params):
+            try:
+                return acp_request(proc, server, message["id"], method, params, relay=relay)
+            except RoutingError as error:
+                raise RoutingError(f"{error}; check Antigravity sign-in and refresh the catalog") from error
+
+        result = request(message["method"], message["params"])
+        sid = result.get("sessionId") or message["params"].get("sessionId")
+        if not sid:
+            raise RoutingError("agy returned no session ID")
+        sessions.discard(sid)
+        confirmed = agy_select(request, sid, result, selected["external_model"], selected["effective_effort"])
+        result["configOptions"] = confirmed["configOptions"]
+        # The legacy picker lists combined display IDs and may still show the old model.
+        result.pop("models", None)
+        sessions.add(sid)
+        for reply in server.messages():
+            relay(reply)
+        send_json(sys.stdout.buffer, {"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+    def forward(message):
+        method = message.get("method")
+        params = message.get("params", {})
+        if method in ("session/new", "session/load", "session/resume", "session/fork"):
+            return open_session(message)
+        if method == "session/prompt" and params.get("sessionId") not in sessions:
+            raise RoutingError("agy: session settings not confirmed")
+        if method == "session/set_model" or (method == "session/set_config_option" and
+                                              params.get("configId") in ("model", "thought_level")):
+            raise RoutingError("agy: model and thought_level are pinned by the shortcut")
+        send_json(proc.stdin, message)
+
+    try:
+        with selectors.DefaultSelector() as selector:
+            for source in (server, client):
+                selector.register(source.stream, selectors.EVENT_READ, source)
+            while True:
+                # A client session request may consume a ready server reply
+                # synchronously. Drain the server first to avoid a stale read.
+                for key, _ in sorted(selector.select(), key=lambda event: event[0].data is client):
+                    source = key.data
+                    if not source.read():
+                        if source is server:
+                            return proc.wait()
+                        selector.unregister(client.stream)
+                        proc.stdin.close()
+                    if source is client:
+                        for message in client.messages():
+                            forward(message)
+                    else:
+                        for reply in server.messages():
+                            relay(reply)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
 
 
 def codex_home():
@@ -396,6 +592,9 @@ def discover(policy):
             elif source == "pi":
                 models = [row for row in pi_models(route)
                           if not route.get("providers") or row["provider"] in route["providers"]]
+            elif source == "agy":
+                catalogs[name] = agy_models(route)
+                continue
             elif source == "gemini":
                 check_gemini_access()
                 session = acp_catalog(["gemini", "--acp"], route_environment(route))
@@ -407,7 +606,8 @@ def discover(policy):
                 raise RoutingError("no accessible models; check credentials, provider configuration, and catalog support")
             catalogs[name] = {"models": models}
         except (RoutingError, OSError, ValueError, KeyError) as error:
-            catalogs[name] = {"error": str(error)}
+            hint = "; check Antigravity sign-in and ACP support" if route["catalog"] == "agy" else ""
+            catalogs[name] = {"error": str(error) + hint}
     return catalogs
 
 
@@ -423,6 +623,8 @@ def snapshot(policy, catalogs, allow_paid=False):
             if route.get("providers") and row.get("provider") not in route["providers"]:
                 raise RoutingError(f"{name}: catalog model has an undeclared provider")
             access = route.get("provider_access", {}).get(row.get("provider"), route["access"])
+            if route["catalog"] == "agy" and row.get("access", access) != "included":
+                continue
             if route["catalog"] in ("pi", "codex", "claude"):
                 access = row.get("access", "unknown" if route["catalog"] == "pi" else route["access"])
             if route.get("employer") and row.get("provider") in route.get("providers", ()):
@@ -496,6 +698,8 @@ def launch(policy, model, effort, family):
         command_argv = ["omp", "acp", "--provider", model["provider"], "--model", model["id"]]
         if effort:
             command_argv += ["--thinking", effort]
+    elif harness == "agy":
+        command_argv = AGY
     elif harness == "gemini":
         if effort:
             raise RoutingError("Gemini ACP does not advertise an effort override")
@@ -730,6 +934,8 @@ def main():
             check_google_vertex(route_environment(external))
         if current_access is not None and current_access != selected["external_access"]:
             raise RoutingError("authentication access source changed; refresh before launching")
+        if external["harness"] == "agy":
+            sys.exit(agy_bridge(selected))
         os.execvp(selected["argv"][0], selected["argv"])
     if args.action == "refresh":
         catalogs = read_json(args.catalogs) if args.catalogs else discover(policy)

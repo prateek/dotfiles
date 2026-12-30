@@ -168,3 +168,20 @@ requires = ["gemini"]
 catalog = "gemini"
 env = { GEMINI_TELEMETRY_ENABLED = "false", GEMINI_TELEMETRY_TRACES_ENABLED = "false" }
 unset_env = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+
+[acpx_harnesses.routes.agy]
+agent = "agy"
+machines = ["personal", "homelab"]
+harness = "agy"
+access = "included"
+families = ["gemini", "neon", "argon", "carbon", "hydrogen"]
+requires = ["agy"]
+catalog = "agy"
+env = { ANTIGRAVITY_DISABLE_TELEMETRY = "1" }
+unset_env = [
+  "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_CLOUD_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI",
+  "ANTIGRAVITY_API_KEY", "AGY_API_KEY", "AGY_ADC_AUTH", "AGY_ACP_ENABLE_GATEWAY_AUTH",
+  "AGY_LLM_GATEWAY_API_KEY", "AGY_LLM_GATEWAY_API_KEY_HELPER", "AGY_LLM_GATEWAY_HEADERS",
+  "AGY_LLM_GATEWAY_CLIENT_KEY", "AGY_LLM_GATEWAY_URL",
+]

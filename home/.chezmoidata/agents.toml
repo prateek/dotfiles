@@ -6,7 +6,7 @@
 #
 # Fields:
 #   binary        executable name on PATH; hooks check it before using the agent
-#   install       "native-hook" (a run_after script owns the install) or "mise"
+#   install       "native-hook" (a run_after script owns the install), "mise", or "external" (user-managed)
 #   mise          mise tool spec, for install = "mise" (rendered into clis.toml)
 #   adapters      extra packages the agent brings, as "mise:<spec>" or "brew:<formula>"
 #   config_paths  chezmoi targets to ignore on a machine that lacks the agent
@@ -79,3 +79,9 @@ binary = "gemini"
 install = "mise"
 mise = "npm:@google/gemini-cli"
 orca = "gemini"
+
+[agents.agy]
+binary = "agy"
+install = "external"                       # Use the user's signed-in Antigravity CLI on PATH.
+orca = ""
+harness = "agy"

@@ -297,8 +297,13 @@ final result, follow its [recovery procedure](references/harness-lanes.md#recove
   level. That route refuses to launch off the corporate network or when the
   gateway's token helper fails; ask the user to connect, or to run
   `~/.claude/aigw-token --setup` in a terminal. On a devbox Pi's Vertex route
-  serves Gemini the same way, with no launch check. Gemini uses `gemini --acp`
-  when compatible.
+  serves Gemini after checking the project, location, and credentials.
+- Personal and homelab machines can use a signed-in Antigravity CLI (`agy`)
+  for Gemini models even when `gemini --acp` lacks a personal login. Check
+  each route's own discovery result. For `agy`, use the guarded command as
+  returned. It sets the ACP model and `thought_level` separately. Omit
+  acpx's `--model` flag and verify both values in the session receipt.
+  A display ID such as `gemini-4-neon-high` combines two settings.
 - Claude ACP sees user plugin skills only when
   `ACPX_CLAUDE_INCLUDE_USER_SETTINGS=1` reaches its shell environment.
 - Local preference preserves the requested model family. A local open model

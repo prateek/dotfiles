@@ -156,7 +156,7 @@ groups = ["core", "mac-desktop", "ai-agent-apps", "developer-tools", "mac-develo
 touchid_sudo = true
 pin_hostname = true
 secrets_enabled = true
-agent_clis = ["claude", "codex", "omp", "pi", "gemini"]
+agent_clis = ["claude", "codex", "omp", "pi", "gemini", "agy"]
 granola_mcp = true
 agent_session_wiki = true
 
@@ -176,7 +176,7 @@ runner_vm_count = 1
 runner_labels = "tartelet,homelab"
 runner_scope = "repo"                  # GitHubRunnerScope rawValue: "organization" | "repo"; repo = one runner per repo
 runner_start_on_launch = true
-agent_clis = ["claude", "codex", "omp", "pi", "gemini"]
+agent_clis = ["claude", "codex", "omp", "pi", "gemini", "agy"]
 granola_mcp = true
 agent_session_wiki = true
 

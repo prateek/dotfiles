@@ -100,6 +100,13 @@ class AcpxRoutingTests(RepoTestCase):
         for machine in ("personal", "homelab", "work", "devbox", "ci"):
             self.render_policy(machine)
 
+    def test_antigravity_requires_a_personal_or_homelab_machine_and_selected_cli(self):
+        for machine in ("personal", "homelab"):
+            self.assertIn("agy", self.render_policy(machine)["declared"])
+            self.assertEqual(self.render_policy(machine, agents=["gemini"])["declared"], ["gemini"])
+        for machine in ("work", "devbox", "ci"):
+            self.assertNotIn("agy", self.render_policy(machine, agents=["agy"])["declared"])
+
     def test_agent_selects_capability_independent_of_generation_and_suffix_only_changes_thinking(self):
         report = self.select_gpt()["shortcuts"]
         for alias, model, effort, effective in (
@@ -764,6 +771,172 @@ export const clampThinkingLevel = (model, level) => level;
         rows = json.loads(result.stdout)["candidates"].values()
         self.assertEqual({(r["route"], r["provider"], r["id"], r["access"]) for r in rows},
                          {("pi-gateway", "aigw-gpt", "gemini-4-neon", "included")})
+
+    def antigravity(self):
+        self.render_policy(agents=["agy"])
+        return self.fake_binary("agy", '''import json, os, sys
+assert sys.argv[1:] == ["acp", "--disable-telemetry"]
+assert "GOOGLE_API_KEY" not in os.environ and "GEMINI_API_KEY" not in os.environ
+assert os.environ["ANTIGRAVITY_DISABLE_TELEMETRY"] == "1"
+assert "AGY_ADC_AUTH" not in os.environ and "AGY_LLM_GATEWAY_API_KEY" not in os.environ
+models = {"gemini-4-neon": ["high", "xhigh"], "gemini-4-carbon": ["medium", "high"],
+          "gemini-4-hydrogen": ["high"], "gemini-5-argon": ["low", "medium"]}
+model = "gemini-4-neon"
+level = "high"
+def option(key, value, choices):
+    return {"id": key, "currentValue": value, "options": [{"value": x} for x in choices]}
+for line in sys.stdin:
+    req = json.loads(line)
+    method, params = req["method"], req["params"]
+    reply = {"jsonrpc": "2.0", "id": req["id"]}
+    result = {}
+    if method == "session/new" and os.getenv("NO_AUTH"):
+        reply["error"] = {"code": -32000, "message": "private login detail"}
+    elif method in ("session/new", "session/load"):
+        result = {"sessionId": "s", "models": {"availableModels": [{"modelId": "gemini-4-neon-high"}]}}
+    elif method == "session/set_config_option":
+        assert params["sessionId"] == "s"
+        if params["configId"] == "model":
+            if os.getenv("NO_CARBON") and params["value"] == "gemini-4-carbon":
+                reply["error"] = {"code": -32000, "message": "private access detail"}
+                print(json.dumps(reply), flush=True)
+                continue
+            model = params["value"]
+            level = models[model][0]
+        else:
+            assert params["configId"] == "thought_level" and params["value"] in models[model]
+            if not os.getenv("IGNORE_LEVEL"):
+                level = params["value"]
+    elif method == "session/prompt":
+        result = {"served": [model, level]}
+    else:
+        assert method == "initialize"
+    if "error" not in reply:
+        if method in ("session/new", "session/load", "session/set_config_option"):
+            result["configOptions"] = [option("model", model, models), option("thought_level", level, models[model])]
+            if os.getenv("PAID_EXTRA") and model == "gemini-4-neon":
+                result["configOptions"][1]["options"][1]["access"] = "paid"
+            if os.getenv("BAD_PICKER"):
+                result["configOptions"] = json.loads(os.environ["BAD_PICKER"])
+        reply["result"] = result
+    if os.getenv("DRIFT") and method == "session/set_config_option":
+        level = "high"
+        update = {"sessionUpdate": "config_option_update", "configOptions": [
+            option("model", model, models), option("thought_level", level, models[model])]}
+        print(json.dumps(reply))
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"sessionId": "s", "update": update}}), flush=True)
+    else:
+        print(json.dumps(reply), flush=True)
+''') | {"GOOGLE_API_KEY": "ambient", "GEMINI_API_KEY": "ambient", "AGY_ADC_AUTH": "1",
+        "AGY_LLM_GATEWAY_API_KEY": "ambient", "ANTIGRAVITY_DISABLE_TELEMETRY": "0"}
+
+    def test_antigravity_partial_catalog_keeps_verified_siblings_and_reports_failure(self):
+        env = self.antigravity()
+        snap = json.loads(self.cli("refresh", env=env | {"NO_CARBON": "1"}).stdout)
+        self.assertEqual({row["family"] for row in snap["candidates"].values()},
+                         {"gemini", "neon", "argon", "hydrogen"})
+        self.assertIn("gemini-4-carbon", snap["problems"]["agy"])
+        self.assertNotIn("private", snap["problems"]["agy"])
+
+    def test_antigravity_malformed_picker_is_a_route_error(self):
+        env = self.antigravity()
+        for bad in ("null", "[null]", '[{"id":"model","options":null}]'):
+            result = self.cli("refresh", env=env | {"BAD_PICKER": bad}, expected_status=2)
+            self.assertIn("picker", json.loads(result.stdout)["problems"]["agy"])
+
+    def test_antigravity_does_not_upgrade_paid_or_unknown_catalog_entries(self):
+        self.render_policy(agents=["agy"])
+        rows = [{"id": "gemini-4-" + name, "access": access}
+                for name, access in (("neon", "included"), ("carbon", "paid"), ("argon", "unknown"))]
+        snap = self.refresh({"agy": {"models": rows}})
+        self.assertEqual({row["id"] for row in snap["candidates"].values()}, {"gemini-4-neon"})
+
+    def test_antigravity_omits_metered_effort_from_included_choices(self):
+        snap = json.loads(self.cli("refresh", env=self.antigravity() | {"PAID_EXTRA": "1"}).stdout)
+        self.decide(snap, {"neon": (("agy", "gemini-4-neon"), None)})
+        self.commit()
+        self.assertEqual(json.loads(self.cli("show", "aneon").stdout)["effective_effort"], "high")
+        self.assertIn(b"exceeds supported maximum", self.cli("show", "aneonx", expected_status=2).stderr)
+
+    def test_rendered_homelab_guard_works_without_gemini_cli_login(self):
+        env = self.antigravity()
+        self.fake_binary("gemini", "raise AssertionError('no Gemini settings')\n")
+        data = {"machines_local": {"agent_clis": ["gemini", "agy"]}}
+        policy = json.loads(self.render("home/dot_config/acpx/routing.json.tmpl", "homelab", data=data))
+        launcher = Path(policy["launcher"])
+        self.assertEqual(launcher, self.home / ".agents/bin/acpx-routing")
+        launcher.parent.mkdir(parents=True)
+        launcher.write_bytes(self.render("home/dot_agents/bin/executable_acpx-routing.tmpl", "homelab", data=data))
+        launcher.chmod(0o700)
+        self.policy.write_text(json.dumps(policy))
+        self.command([launcher, "setup"], env=env)
+        snap = json.loads(self.command([launcher, "refresh"], env=env).stdout)
+        self.assertIn("usageStatisticsEnabled=false", snap["problems"]["gemini"])
+        self.decide(snap, {"neon": (("agy", "gemini-4-neon"), None)})
+        self.command([launcher, "commit", "--selection", self.selection], env=env)
+        guard = json.loads(self.command([launcher, "show", "aneon"], env=env).stdout)["guard_argv"]
+        raw = b'{"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}\n'
+        options = json.loads(self.command(guard, raw, env=env).stdout)["result"]["configOptions"]
+        self.assertEqual({o["id"]: o["currentValue"] for o in options},
+                         {"model": "gemini-4-neon", "thought_level": "high"})
+
+    def test_antigravity_selectors_and_effort_come_from_each_models_acp_options(self):
+        snap = json.loads(self.cli("refresh", env=self.antigravity()).stdout)
+        models = {"neon": "gemini-4-neon", "carbon": "gemini-4-carbon",
+                  "hydrogen": "gemini-4-hydrogen", "argon": "gemini-5-argon"}
+        self.assertEqual({row["id"] for row in snap["candidates"].values()}, set(models.values()))
+        self.decide(snap, {family: (("agy", model), None) for family, model in models.items()})
+        self.commit()
+        for alias, level in (("aneon", "high"), ("aneonx", "xhigh"), ("acarbon", "medium"),
+                             ("acarbonx", "high"), ("ahydrogen", "high"), ("aargonx", "medium")):
+            chosen = json.loads(self.cli("show", alias).stdout)
+            self.assertEqual((chosen["model"], chosen["effective_effort"], chosen["access"]),
+                             (models[alias[1:].rstrip("x")], level, "included"))
+        self.assertIn(b"exceeds supported maximum", self.cli("show", "aneonxx", expected_status=2).stderr)
+
+    def test_antigravity_guard_confirms_session_settings_before_forwarding_prompts(self):
+        env = self.antigravity()
+        snap = json.loads(self.cli("refresh", env=env).stdout)
+        self.decide(snap, {"neon": (("agy", "gemini-4-neon"), None),
+                           "carbon": (("agy", "gemini-4-carbon"), None)})
+        self.commit()
+        for alias, method, expected in (("aneonx", "session/new", ["gemini-4-neon", "xhigh"]),
+                                        ("acarbon", "session/load", ["gemini-4-carbon", "medium"])):
+            guard = json.loads(self.cli("show", alias).stdout)["guard_argv"]
+            raw = b"".join(json.dumps({"jsonrpc": "2.0", "id": i, "method": name,
+                                       "params": {"sessionId": "s"}}).encode() + b"\n"
+                           for i, name in enumerate(("initialize", method, "session/prompt")))
+            replies = [json.loads(line) for line in self.command(guard, raw, env=env).stdout.splitlines()]
+            self.assertEqual([r["id"] for r in replies], [0, 1, 2])
+            self.assertEqual(replies[-1]["result"]["served"], expected)
+            self.assertEqual([o["currentValue"] for o in replies[1]["result"]["configOptions"]], expected)
+        guard = json.loads(self.cli("show", "aneonx").stdout)["guard_argv"]
+        result = self.command(guard, raw, env=env | {"IGNORE_LEVEL": "1"}, expected_status=2)
+        self.assertIn(b"did not confirm", result.stderr)
+        self.assertNotIn(b"served", result.stdout)
+
+        result = self.command(guard, raw, env=env | {"DRIFT": "1"}, expected_status=2)
+        self.assertIn(b"did not confirm", result.stderr)
+        self.assertNotIn(b"served", result.stdout)
+
+    def test_antigravity_unavailable_access_never_prompts_or_replaces_cached_choice(self):
+        env = self.antigravity()
+        snap = json.loads(self.cli("refresh", env=env).stdout)
+        self.decide(snap, {"neon": (("agy", "gemini-4-neon"), None)})
+        self.commit()
+        saved = self.report.read_bytes()
+        denied = env | {"NO_AUTH": "1"}
+        result = self.cli("refresh", env=denied, expected_status=2)
+        self.assertIn("sign-in", json.loads(result.stdout)["problems"]["agy"])
+        self.assertNotIn(b"private login detail", result.stdout)
+        self.assertEqual(self.report.read_bytes(), saved)
+        guard = json.loads(self.cli("show", "aneon").stdout)["guard_argv"]
+        raw = (b'{"jsonrpc":"2.0","id":1,"method":"session/new","params":{}}\n'
+               b'{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"s"}}\n')
+        result = self.command(guard, raw, env=denied, expected_status=2)
+        self.assertIn(b"sign-in", result.stderr)
+        self.assertNotIn(b"served", result.stdout)
 
     def test_gemini_discovery_requires_included_auth_and_disables_reporting(self):
         self.render_policy(agents=["gemini"])

@@ -6,8 +6,8 @@ from .plugins import package_policy
 
 CATALOGUE = tomllib.loads((ROOT / "home/.chezmoidata/agents.toml").read_text())["agents"]
 MATRIX = {
-    "personal": ["claude", "codex", "omp", "pi", "gemini"],
-    "homelab": ["claude", "codex", "omp", "pi", "gemini"],
+    "personal": ["claude", "codex", "omp", "pi", "gemini", "agy"],
+    "homelab": ["claude", "codex", "omp", "pi", "gemini", "agy"],
     "work": ["claude", "pi"],
     "devbox": ["claude", "omp", "pi"],
     "ci": [],
@@ -22,7 +22,10 @@ class AgentCatalogueTests(RepoTestCase):
         for agent, entry in CATALOGUE.items():
             with self.subTest(agent=agent):
                 self.assertTrue(entry["binary"])
-                self.assertIn(entry["install"], ("native-hook", "mise"))
+                if agent == "agy":
+                    self.assertEqual(entry["install"], "external")
+                else:
+                    self.assertIn(entry["install"], ("native-hook", "mise"))
                 self.assertEqual("mise" in entry, entry["install"] == "mise")
                 for adapter in entry.get("adapters", []):
                     self.assertRegex(adapter, r"^(mise|brew):\S+")
